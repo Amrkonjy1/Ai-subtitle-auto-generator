@@ -79,3 +79,60 @@ def normalize_language(value: str | None) -> str | None:
         return base
 
     return _NAME_TO_CODE.get(cleaned)
+
+
+# --- Script detection --------------------------------------------------------
+#
+# Used to catch lines the model left untranslated: an Arabic subtitle with no
+# Arabic letters in it is almost certainly still in the source language.
+# Only languages with a distinctive script are listed; Latin-script targets
+# (French, German...) cannot be checked this way and return None.
+
+_SCRIPT_RANGES: dict[str, list[tuple[int, int]]] = {
+    "arabic": [(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)],
+    "hebrew": [(0x0590, 0x05FF), (0xFB1D, 0xFB4F)],
+    "cyrillic": [(0x0400, 0x04FF), (0x0500, 0x052F)],
+    "greek": [(0x0370, 0x03FF), (0x1F00, 0x1FFF)],
+    "devanagari": [(0x0900, 0x097F)],
+    "thai": [(0x0E00, 0x0E7F)],
+    "hangul": [(0xAC00, 0xD7AF), (0x1100, 0x11FF), (0x3130, 0x318F)],
+    "kana_or_han": [(0x3040, 0x30FF), (0x4E00, 0x9FFF), (0x3400, 0x4DBF)],
+    "han": [(0x4E00, 0x9FFF), (0x3400, 0x4DBF)],
+    "armenian": [(0x0530, 0x058F)],
+    "georgian": [(0x10A0, 0x10FF)],
+    "tamil": [(0x0B80, 0x0BFF)],
+    "kannada": [(0x0C80, 0x0CFF)],
+    "bengali": [(0x0980, 0x09FF)],
+}
+
+LANGUAGE_SCRIPT: dict[str, str] = {
+    "ar": "arabic", "fa": "arabic", "ur": "arabic", "ps": "arabic", "sd": "arabic",
+    "he": "hebrew", "yi": "hebrew",
+    "ru": "cyrillic", "uk": "cyrillic", "bg": "cyrillic", "be": "cyrillic",
+    "mk": "cyrillic", "sr": "cyrillic", "kk": "cyrillic", "mn": "cyrillic", "tg": "cyrillic",
+    "el": "greek",
+    "hi": "devanagari", "mr": "devanagari", "ne": "devanagari", "sa": "devanagari",
+    "th": "thai", "ko": "hangul", "ja": "kana_or_han", "zh": "han", "yue": "han",
+    "hy": "armenian", "ka": "georgian", "ta": "tamil", "kn": "kannada", "bn": "bengali",
+}
+
+
+def script_matches(text: str, lang: str | None, min_share: float = 0.3) -> bool | None:
+    """
+    Does `text` look like it is written in `lang`'s script?
+
+    Returns None when the language has no distinctive script (Latin-script
+    languages) or the text has no letters at all (numbers, "♪"), because then
+    the check cannot tell anything. Otherwise True when at least `min_share`
+    of the letters are in the expected script; names and brand names in
+    Latin letters are normal inside, say, Arabic subtitles, so the bar is low.
+    """
+    script = LANGUAGE_SCRIPT.get(lang or "")
+    if not script:
+        return None
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return None
+    ranges = _SCRIPT_RANGES[script]
+    in_script = sum(1 for ch in letters if any(lo <= ord(ch) <= hi for lo, hi in ranges))
+    return in_script / len(letters) >= min_share
