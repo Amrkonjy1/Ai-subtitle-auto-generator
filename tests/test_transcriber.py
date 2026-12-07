@@ -81,3 +81,19 @@ def test_vocabulary_prompt_is_sent_and_truncated(tmp_path):
     client.create = lambda **kw: (sent.update(kw), original(**kw))[1]
     transcribe_audio([AudioChunk(str(tmp_path / "a.wav"), 0.0)], client=client, vocabulary="Marco")
     assert sent["prompt"] == "Marco"
+
+
+def test_word_timings_are_requested_and_attached_with_punctuation(tmp_path):
+    (tmp_path / "a.wav").write_bytes(b"x")
+    response = SimpleNamespace(
+        language="english", text="",
+        segments=[{"start": 0.0, "end": 2.0, "text": " Hello, world."}],
+        words=[{"word": "Hello", "start": 0.1, "end": 0.6}, {"word": "world", "start": 0.8, "end": 1.4}],
+    )
+    client = FakeGroq([response])
+    calls = []
+    original = client.create
+    client.create = lambda **kw: (calls.append(kw), original(**kw))[1]
+    segs, _ = transcribe_audio([AudioChunk(str(tmp_path / "a.wav"), 30.0)], client=client)
+    assert calls[0]["timestamp_granularities"] == ["word", "segment"]
+    assert segs[0].words == [["Hello,", 30.1, 30.6], ["world.", 30.8, 31.4]]

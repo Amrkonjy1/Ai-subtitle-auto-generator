@@ -12,15 +12,16 @@ from dataclasses import dataclass
 
 import logging
 
-from .audio_extractor import extract_and_chunk, get_video_duration
+from .audio_extractor import extract_and_chunk, get_video_duration, get_video_size
 from .config import SUPPORTED_LANGUAGES
 from .jobs import cleanup_temp, new_job
 from .srt_generator import (
     generate_srt, merge_short_segments, parse_srt_text, seconds_to_srt_time, srt_to_text, text_to_srt_file,
 )
+from .segmenter import resegment
 from .transcriber import transcribe_audio
 from .translator import translate_segments, UNTRANSLATED_FLAG
-from .video_processor import burn_subtitles
+from .video_processor import DEFAULT_LAYOUT, SubtitleLayout, burn_subtitles, subtitle_layout
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class TranscriptionResult:
     untranslated: int
     output_dir: str  # this run's folder; phase 2 writes the video next to the SRT
     target_lang: str
+    layout: SubtitleLayout = DEFAULT_LAYOUT  # line width and font size for this video
 
     def review_rows(self) -> list[list]:
         """One row per cue, numbered like the SRT, for the review table."""
@@ -74,6 +76,8 @@ def run_transcription_pipeline(
     job = new_job(video_path)
     video_name = job.video_name
     logger.info("Job %s: target=%s source=%s", job.id, target_lang, source_lang or "auto")
+    layout = video_layout(video_path)
+    logger.info("Layout: %d characters per line, font size %s", layout.max_chars_per_line, layout.font_size)
 
     try:
         # Step 1: Extract audio and split into chunks
@@ -99,6 +103,12 @@ def run_transcription_pipeline(
     if not segments:
         raise RuntimeError("Transcription produced no segments. The audio may be silent or corrupted.")
 
+    # Cut cues at sentence and clause ends, sized for this video, before
+    # anything is translated: the translator then gets whole thoughts.
+    before = len(segments)
+    segments = resegment(segments, max_chars=layout.max_cue_chars)
+    logger.info("Re-segmented %d Whisper segments into %d cues", before, len(segments))
+
     for seg in segments:
         seg.source_text = seg.text
     
@@ -117,6 +127,7 @@ def run_transcription_pipeline(
             progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", 0.50 + p * 0.35),
             user_terms=vocabulary,
             mode=translation_mode,
+            max_cue_chars=layout.max_cue_chars,
         )
     else:
         _progress(progress_callback, "Step 3/4: No translation needed (same language).", 0.85)
@@ -126,7 +137,8 @@ def run_transcription_pipeline(
     _progress(progress_callback, "Step 4/4: Generating SRT file...", 0.85)
     segments = merge_short_segments(segments)
     srt_path = generate_srt(
-        segments, output_path=os.path.join(job.output_dir, f"{video_name}.{target_lang}.srt"), merge=False
+        segments, output_path=os.path.join(job.output_dir, f"{video_name}.{target_lang}.srt"), merge=False,
+        max_chars_per_line=layout.max_chars_per_line,
     )
     srt_content = srt_to_text(srt_path)
 
@@ -136,7 +148,8 @@ def run_transcription_pipeline(
         for seg in originals:
             seg.text = seg.source_text
         source_srt_path = generate_srt(
-            originals, output_path=os.path.join(job.output_dir, f"{video_name}.{detected_lang}.srt"), merge=False
+            originals, output_path=os.path.join(job.output_dir, f"{video_name}.{detected_lang}.srt"), merge=False,
+            max_chars_per_line=layout.max_chars_per_line,
         )
     
     untranslated = sum(1 for seg in segments if UNTRANSLATED_FLAG in seg.flags)
@@ -165,7 +178,17 @@ def run_transcription_pipeline(
         untranslated=untranslated,
         output_dir=job.output_dir,
         target_lang=target_lang,
+        layout=layout,
     )
+
+
+def video_layout(video_path: str) -> SubtitleLayout:
+    """The subtitle layout for this video, or the 16:9 default if it cannot be probed."""
+    try:
+        return subtitle_layout(*get_video_size(video_path))
+    except RuntimeError as exc:
+        logger.warning("Could not read the video size (%s); using the 16:9 layout", exc)
+        return DEFAULT_LAYOUT
 
 
 def validate_srt(srt_content: str) -> int:
@@ -236,6 +259,7 @@ def run_burn_pipeline(
         progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p),
         language=language,
         duration=duration,
+        layout=video_layout(video_path),
     )
     
     _progress(progress_callback, "Video with subtitles is ready!", 1.0)

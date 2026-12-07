@@ -44,6 +44,43 @@ def get_video_duration(video_path: str) -> float:
         raise RuntimeError(f"Failed to get video duration: {e}")
 
 
+def get_video_size(video_path: str) -> tuple[int, int]:
+    """
+    Width and height of the video as it is displayed.
+
+    Phone videos are often stored landscape with a rotation flag; FFmpeg
+    applies the rotation before the subtitles filter, so the displayed size
+    is what decides how much text fits on a line.
+    """
+    cmd = [
+        FFPROBE_PATH, "-v", "quiet", "-print_format", "json",
+        "-select_streams", "v:0", "-show_streams", video_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+        stream = json.loads(result.stdout)["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+    except FileNotFoundError as e:
+        raise RuntimeError("ffprobe was not found. See the README for how to install FFmpeg.") from e
+    except (subprocess.CalledProcessError, KeyError, IndexError, ValueError) as e:
+        raise RuntimeError(f"Failed to read the video size: {e}") from e
+
+    rotation = 0.0
+    try:
+        rotation = float((stream.get("tags") or {}).get("rotate", 0) or 0)
+    except ValueError:
+        pass
+    for side in stream.get("side_data_list") or []:
+        if "rotation" in side:
+            try:
+                rotation = float(side["rotation"])
+            except (TypeError, ValueError):
+                pass
+    if round(abs(rotation)) % 180 == 90:
+        width, height = height, width
+    return width, height
+
+
 def extract_full_audio(video_path: str, output_path: str = None, work_dir: str = TEMP_DIR) -> str:
     """
     Extract audio from video as 16kHz mono WAV (optimal for Whisper).

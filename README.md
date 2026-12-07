@@ -18,7 +18,11 @@ own API keys.
 - **57 target languages**, with automatic detection of the spoken language.
 - **Long videos**: audio is split into chunks under Groq's 25 MB upload limit, and every chunk keeps its real start time so subtitles stay in sync.
 - **Consistent translation**: one "brief" call builds a glossary of names and terms and a tone for the whole video, which every translation batch then follows.
-- **Readable subtitles**: each line is translated against a character budget derived from how long it stays on screen, then wrapped to 42 columns and two lines (CJK and Thai included).
+- **Sentence-aware cues**: Whisper's word timestamps are used to re-cut cues at sentence and clause ends, so neither the viewer nor the translator gets half a sentence. Long sentences are split after a comma or before "and/but/which", never leaving a one-word orphan.
+- **Fits any video shape**: font size and line width come from the video's real size (rotation included), so a 9:16 phone video gets two readable lines instead of four oversized ones.
+- **Readable subtitles**: each line is translated against a character budget derived from how long it stays on screen and how much fits on two lines, then wrapped at the most natural break (CJK and Thai included).
+- **Proofreading pass**: a second Gemini pass reviews every line against the source like a subtitle editor and fixes spelling, grammar and mistranslations. Edits are validated like translations and can never fail a run.
+- **Model fallback**: if the Gemini model is overloaded (503), out of quota (429) or not available to your key (404), the request goes straight to the next model in `GEMINI_FALLBACK_MODELS`.
 - **Per-line validation**: wrong line ids, empty lines, untranslated text and text in the wrong script are retried; lines that still fail are flagged for review, never silently replaced.
 - **Review before render**: an editable table shows the source and translation side by side, with warnings, before anything is burned in.
 - **Hallucination filter**: low-confidence Whisper segments over silence or music (the classic "Thanks for watching!") are dropped.
@@ -39,7 +43,7 @@ cd Ai-subtitle-auto-generator
 
 ### Windows
 
-1. Install [Python](https://www.python.org/downloads/) and tick *Add python.exe to PATH*.
+1. Install [Python](https://www.python.org/downloads/) and tick *Add python.exe to PATH*. (`install.bat` also finds Anaconda, Miniconda and standard installs that are not on PATH; the "embeddable" ZIP build of Python cannot be used because it has no `venv`.)
 2. Download an FFmpeg build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and copy `ffmpeg.exe` and `ffprobe.exe` into `ffmpeg_bin\`.
 3. Double-click `install.bat`. It creates a virtual environment in `.venv\` and a `.env` file.
 4. Open `.env` and paste your API keys.
@@ -86,6 +90,8 @@ in your shell take priority. See [`.env.example`](.env.example).
 | `GROQ_API_KEY` | *(required)* | Used for Whisper transcription. |
 | `GEMINI_API_KEY` | *(required)* | Used for translation. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model for translation. Change it if your key reports "model not found". |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.5-flash-lite` | Comma-separated models tried when `GEMINI_MODEL` is overloaded, out of quota or not found. Empty disables fallback. |
+| `PROOFREAD` | `1` | Set to `0` to skip the proofreading pass (one extra Gemini call per 40 lines). |
 | `GEMINI_JUDGE_MODEL` | same as `GEMINI_MODEL` | Model used by the optional quality judge (`--judge`). |
 | `WHISPER_MODEL` | `whisper-large-v3` | Groq Whisper model; `whisper-large-v3-turbo` is faster and cheaper. |
 | `TRANSLATION_MODE` | `lines` | `lines` translates each subtitle line; `sentences` (experimental) translates whole sentences and splits them back. Can also be toggled per run in the UI. |
@@ -103,11 +109,13 @@ slow, irreversible render.
 flowchart LR
     V[Video] --> A[Extract and chunk audio<br/>FFmpeg]
     A --> T[Transcribe<br/>Groq Whisper]
-    T --> B[Translation brief<br/>glossary + tone]
+    T --> SEG[Re-cut cues at<br/>sentence ends]
+    SEG --> B[Translation brief<br/>glossary + tone]
     B --> TR[Batch translate<br/>Gemini]
     TR --> C{Validate<br/>each line}
     C -- retry failed lines --> TR
-    C --> S[Merge, wrap,<br/>write SRT]
+    C --> P[Proofread<br/>Gemini editor pass]
+    P --> S[Merge, wrap,<br/>write SRT]
     S --> R[Review and edit<br/>in the UI]
     R --> BURN[Burn subtitles<br/>FFmpeg + libass]
 ```
@@ -115,14 +123,16 @@ flowchart LR
 **Phase 1: transcribe and translate**
 
 1. **Audio extraction** (`audio_extractor.py`): FFmpeg extracts mono audio and splits it into chunks under Groq's upload limit. Each chunk carries its start offset.
-2. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. The language is detected if you did not pick one.
-3. **Translation** (`translator.py`): a brief call reads the transcript and returns a summary, tone and glossary. Lines are then sent in batches of 30 with neighbouring context, their on-screen duration and a character budget. Responses use a structured (Pydantic) schema and are validated line by line; only failing lines are re-sent, with exponential backoff on rate limits.
-4. **SRT generation** (`srt_generator.py`): short segments are merged, text is wrapped by display width, and both the translated and original-language SRT files are written.
+2. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper with word and segment timestamps. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. Whisper's word list loses punctuation, so it is aligned back onto the punctuated text. The language is detected if you did not pick one.
+3. **Re-segmentation** (`segmenter.py`): cues are rebuilt from the timed words: they end at sentence ends, stay within two lines at this video's line width and 7 seconds, are split at the best clause boundary when needed, and get a minimum duration and a short linger after the last word.
+4. **Translation** (`translator.py`): a brief call reads the transcript and returns a summary, tone and glossary. Lines are then sent in batches of 30 with neighbouring context, their on-screen duration and a character budget. Responses use a structured (Pydantic) schema and are validated line by line; only failing lines are re-sent, with exponential backoff on rate limits. Requests go to the next model in the fallback chain when one is unavailable (`gemini_models.py`).
+5. **Proofreading** (`proofreader.py`): an editor pass compares every line with its source and returns only corrections, each checked before it is applied.
+6. **SRT generation** (`srt_generator.py`): short segments are merged, text is wrapped at the most natural break for this video's line width, and both the translated and original-language SRT files are written.
 
 **Phase 2: review and render**
 
-5. **Review** (`app.py`): the UI shows an editable table and the raw SRT. Edited SRT is validated before rendering.
-6. **Burn** (`video_processor.py`): FFmpeg's `subtitles` filter renders the SRT into the video with a font suited to the target script.
+7. **Review** (`app.py`): the UI shows an editable table and the raw SRT. Edited SRT is validated before rendering.
+8. **Burn** (`video_processor.py`): FFmpeg's `subtitles` filter renders the SRT into the video with a font suited to the target script, at a size computed from the video's width and height.
 
 `pipeline.py` orchestrates both phases. Each run gets its own folder under
 `output/` (`jobs.py`), and API results are cached in `.cache/` (`cache.py`).
@@ -141,8 +151,11 @@ flowchart LR
 ├── auto_subtitler/         # Application package
 │   ├── pipeline.py         #   Orchestrates the two phases
 │   ├── audio_extractor.py  #   FFmpeg audio extraction and chunking
-│   ├── transcriber.py      #   Groq Whisper client and hallucination filter
+│   ├── transcriber.py      #   Groq Whisper client, word alignment, hallucination filter
+│   ├── segmenter.py        #   Re-cuts cues at sentence and clause boundaries
 │   ├── translator.py       #   Brief, batched translation, validation, retries
+│   ├── gemini_models.py    #   Model fallback chain and plain-language API errors
+│   ├── proofreader.py      #   Editor pass that fixes grammar and mistranslations
 │   ├── sentence_mode.py    #   Experimental sentence-level translation
 │   ├── srt_generator.py    #   Line wrapping, segment merging, SRT I/O
 │   ├── video_processor.py  #   Subtitle burning and font selection
@@ -215,5 +228,7 @@ request.
 
 - **Subtitles show empty boxes:** no installed font covers that script. Add one (for example [Noto](https://fonts.google.com/noto)) to `fonts/`; see [`fonts/README.md`](fonts/README.md).
 - **"model not found" from Gemini:** set `GEMINI_MODEL` in `.env` to a model your key can use.
+- **"Gemini is overloaded" or "used up its daily quota":** the app already tried every model in `GEMINI_FALLBACK_MODELS`. Add another model there, wait, or enable billing on the key.
+- **`install.bat` says no usable Python was found:** the Python on PATH may be the embeddable ZIP build. Install Python from python.org, or Anaconda, and run it again.
 - **Some lines could not be translated:** usually a rate limit. They are flagged in the review table; run again later and finished batches come from the cache.
 - **Anything else:** check `logs/app.log`.
