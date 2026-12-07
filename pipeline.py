@@ -7,7 +7,7 @@ Orchestrates the full auto-subtitling workflow:
 import os
 from audio_extractor import extract_and_chunk, cleanup_temp_files
 from transcriber import transcribe_audio
-from translator import translate_segments
+from translator import translate_segments, UNTRANSLATED_FLAG
 from srt_generator import generate_srt, srt_to_text, text_to_srt_file
 from video_processor import burn_subtitles
 from config import SUPPORTED_LANGUAGES, OUTPUT_DIR
@@ -53,8 +53,10 @@ def run_transcription_pipeline(
     if not segments:
         raise RuntimeError("Transcription produced no segments. The audio may be silent or corrupted.")
     
-    # Step 3: Translate if needed
-    needs_translation = target_lang and target_lang != detected_lang
+    # Step 3: Translate if needed. Both sides are ISO-639-1 codes here
+    # (transcriber normalises Whisper's language names), so this comparison
+    # is meaningful. An "unknown" detection is translated, to be safe.
+    needs_translation = bool(target_lang) and target_lang != detected_lang
     
     if needs_translation:
         _progress(progress_callback, f"Step 3/4: Translating {len(segments)} segments ({detected_lang} → {target_lang})...", 0.50)
@@ -75,10 +77,15 @@ def run_transcription_pipeline(
     srt_content = srt_to_text(srt_path)
     
     detected_lang_name = SUPPORTED_LANGUAGES.get(detected_lang, detected_lang)
+    untranslated = sum(1 for seg in segments if UNTRANSLATED_FLAG in seg.flags)
+    warning = (
+        f" WARNING: {untranslated} line(s) could not be translated and are still in the source language."
+        if untranslated else ""
+    )
     _progress(
         progress_callback,
         f"Done! Detected language: {detected_lang_name}. "
-        f"Generated {len(segments)} subtitle segments. "
+        f"Generated {len(segments)} subtitle segments.{warning} "
         f"Review the SRT below and click 'Burn Subtitles' when ready.",
         1.0
     )

@@ -4,6 +4,8 @@ Converts transcript segments to standard SRT subtitle format.
 Handles line wrapping, timestamp formatting, and segment merging.
 """
 
+import unicodedata
+
 import pysrt
 from pysrt import SubRipItem, SubRipTime, SubRipFile
 import os
@@ -19,52 +21,128 @@ def seconds_to_srt_time(seconds: float) -> SubRipTime:
     return SubRipTime(hours=hours, minutes=minutes, seconds=secs, milliseconds=millis)
 
 
+# --- Line wrapping ---------------------------------------------------------
+#
+# Rules this implementation guarantees (each one is a unit test):
+#   1. No word or character is ever dropped or duplicated.
+#   2. Text that fits on one line is returned unchanged.
+#   3. At most `max_lines` lines; when the text is longer than the budget the
+#      lines overflow evenly rather than losing text (the reviewer and the
+#      reading-speed check will flag it).
+#   4. Lines are balanced, so a cue reads as two similar-width lines instead
+#      of one full line and a one-word orphan.
+#   5. Scripts written without spaces (Chinese, Japanese, Thai...) are broken
+#      between characters, and full-width characters count as 2 columns.
+
+
+def _char_width(ch: str) -> int:
+    """Display width in columns: CJK full-width characters take two."""
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _text_width(text: str) -> int:
+    return sum(_char_width(ch) for ch in text)
+
+
+def _is_unspaced_script(ch: str) -> bool:
+    """True for characters of scripts that do not separate words with spaces."""
+    code = ord(ch)
+    return (
+        0x0E00 <= code <= 0x0EFF      # Thai, Lao
+        or 0x1000 <= code <= 0x109F   # Myanmar
+        or 0x1780 <= code <= 0x17FF   # Khmer
+        or 0x3040 <= code <= 0x30FF   # Hiragana, Katakana
+        or 0x3400 <= code <= 0x4DBF   # CJK Extension A
+        or 0x4E00 <= code <= 0x9FFF   # CJK Unified Ideographs
+        or 0xF900 <= code <= 0xFAFF   # CJK Compatibility Ideographs
+        or 0xFF00 <= code <= 0xFFEF   # Full-width forms
+    )
+
+
+def _tokenize(text: str, split_wider_than: int) -> list[tuple[str, bool]]:
+    """
+    Split text into unbreakable units as (unit, space_before) pairs.
+
+    Space-separated words are units. A "word" of an unspaced script that is
+    wider than `split_wider_than` columns (usually a whole Chinese or Japanese
+    sentence, or a long Thai phrase) is split into single characters so the
+    line can break inside it; shorter ones stay whole so Thai phrases are not
+    cut needlessly. Combining marks (Thai vowels and tone marks) and punctuation stick
+    to the previous unit so a line never starts with them.
+    """
+    units: list[tuple[str, bool]] = []
+    for word in text.split():
+        if _text_width(word) <= split_wider_than or not any(_is_unspaced_script(ch) for ch in word):
+            units.append((word, True))
+            continue
+
+        first = True
+        for ch in word:
+            attach = (
+                not first
+                and units
+                and (unicodedata.combining(ch) or unicodedata.category(ch).startswith("P")
+                     or unicodedata.category(ch) == "Mn")
+            )
+            if attach:
+                prev, space = units[-1]
+                units[-1] = (prev + ch, space)
+            else:
+                units.append((ch, first))
+            first = False
+    return units
+
+
+def _greedy_lines(units: list[tuple[str, bool]], width: int) -> list[str]:
+    """Fill lines left to right up to `width` columns."""
+    lines: list[str] = []
+    current = ""
+    for unit, space_before in units:
+        if not current:
+            current = unit
+            continue
+        candidate = current + (" " if space_before else "") + unit
+        if _text_width(candidate) <= width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = unit
+    if current:
+        lines.append(current)
+    return lines
+
+
 def wrap_text(text: str, max_chars_per_line: int = 42, max_lines: int = 2) -> str:
     """
-    Wrap subtitle text to fit on screen.
-    
+    Wrap subtitle text to fit on screen without ever losing text.
+
     Args:
         text: The subtitle text to wrap.
-        max_chars_per_line: Maximum characters per line (standard is ~42).
+        max_chars_per_line: Maximum columns per line (standard is ~42).
         max_lines: Maximum number of lines (standard is 2).
-        
+
     Returns:
         Wrapped text with newlines.
     """
-    # If text already fits on one line, return as-is
-    if len(text) <= max_chars_per_line:
+    text = " ".join(text.split())  # collapse existing newlines and runs of spaces
+    if _text_width(text) <= max_chars_per_line:
         return text
-    
-    words = text.split()
-    lines = []
-    current_line = []
-    current_length = 0
-    
-    for word in words:
-        word_len = len(word) + (1 if current_line else 0)  # +1 for space
-        
-        if current_length + word_len > max_chars_per_line and current_line:
-            lines.append(" ".join(current_line))
-            current_line = [word]
-            current_length = len(word)
-            
-            if len(lines) >= max_lines:
-                # Max lines reached — append remaining words to last line
-                remaining = words[words.index(word):]
-                lines[-1] = " ".join([lines[-1]] + remaining[1:]) if len(remaining) > 1 else lines[-1]
-                lines.append(word)
-                break
-        else:
-            current_line.append(word)
-            current_length += word_len
-    
-    if current_line and len(lines) < max_lines:
-        lines.append(" ".join(current_line))
-    elif current_line:
-        # Append to last line if max lines reached
-        lines[-1] += " " + " ".join(current_line)
-    
-    return "\n".join(lines[:max_lines])
+
+    units = _tokenize(text, split_wider_than=max_chars_per_line // 2)
+    total = _text_width(text)
+
+    # Smallest width that fits the text in `max_lines` lines gives balanced
+    # lines. Start at the theoretical minimum and widen until it fits. When
+    # even max_chars_per_line is not enough we keep widening: overflowing a
+    # line is visible and fixable in review, dropping words is not.
+    width = max(1, -(-total // max_lines))  # ceil division
+    widest_unit = max(_text_width(u) for u, _ in units)
+    width = max(width, widest_unit)
+    while True:
+        lines = _greedy_lines(units, width)
+        if len(lines) <= max_lines:
+            return "\n".join(lines)
+        width += 1
 
 
 def merge_short_segments(segments: list, min_duration: float = 0.5, min_gap: float = 0.3) -> list:
@@ -93,6 +171,10 @@ def merge_short_segments(segments: list, min_duration: float = 0.5, min_gap: flo
         if prev_duration < min_duration and gap < min_gap:
             prev.end = seg.end
             prev.text = prev.text.rstrip() + " " + seg.text.lstrip()
+            # Keep review warnings from both halves (e.g. "untranslated").
+            for flag in getattr(seg, "flags", []):
+                if flag not in prev.flags:
+                    prev.flags.append(flag)
         else:
             merged.append(seg)
     

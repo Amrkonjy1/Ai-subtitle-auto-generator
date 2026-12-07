@@ -25,9 +25,10 @@ MAX_AUDIO_CHUNK_SIZE_MB = 24  # Stay under Groq's 25MB limit
 CHUNK_DURATION_MINUTES = 10  # ~10 min chunks for safety
 
 # --- Translation Settings ---
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 TRANSLATION_BATCH_SIZE = 30  # Segments per API call
 TRANSLATION_CONTEXT_WINDOW = 3  # Previous/next segments for context
+TRANSLATION_MAX_ATTEMPTS = 4  # Per batch; only failed lines are re-sent
 
 # --- Subtitle Styling (ASS format for FFmpeg) ---
 SUBTITLE_STYLE = {
