@@ -10,3 +10,9 @@ ffmpeg_temp/
 .pytest_cache/
 .venv/
 venv/
+
+# Quality measurement
+quality_reports/
+golden/**/*.mp4
+golden/**/*.mkv
+golden/**/*.mov

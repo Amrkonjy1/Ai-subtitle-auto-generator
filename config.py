@@ -28,6 +28,7 @@ CHUNK_DURATION_MINUTES = 10  # ~10 min chunks for safety
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 TRANSLATION_BATCH_SIZE = 30  # Segments per API call
 TRANSLATION_CONTEXT_WINDOW = 3  # Previous/next segments for context
+GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)  # quality/judge.py only
 TRANSLATION_MAX_ATTEMPTS = 4  # Per batch; only failed lines are re-sent
 
 # --- Subtitle Styling (ASS format for FFmpeg) ---
