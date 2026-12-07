@@ -161,3 +161,8 @@ def char_budget(duration_seconds: float, lang: str | None) -> int:
     cap = _MAX_CUE_CHARS.get(lang or "", DEFAULT_MAX_CUE_CHARS)
     budget = int(max(duration_seconds, 0.0) * reading_speed_limit(lang))
     return max(min(budget, cap), min(8, cap))
+
+
+def is_rtl(lang: str | None) -> bool:
+    """True for languages written right to left (Arabic and Hebrew scripts)."""
+    return LANGUAGE_SCRIPT.get(lang or "") in ("arabic", "hebrew")

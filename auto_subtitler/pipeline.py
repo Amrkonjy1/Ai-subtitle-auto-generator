@@ -21,7 +21,8 @@ from .srt_generator import (
 from .segmenter import resegment
 from .transcriber import transcribe_audio
 from .translator import translate_segments, UNTRANSLATED_FLAG
-from .video_processor import DEFAULT_LAYOUT, SubtitleLayout, burn_subtitles, subtitle_layout
+from .languages import is_rtl
+from .video_processor import DEFAULT_LAYOUT, SubtitleLayout, burn_subtitles, mark_rtl_lines, subtitle_layout
 
 logger = logging.getLogger(__name__)
 
@@ -253,6 +254,13 @@ def run_burn_pipeline(
     srt_path = os.path.join(output_dir, f"{video_name}{suffix}.final.srt")
     text_to_srt_file(srt_content, srt_path)
 
+    # The renderer needs direction marks for Arabic/Hebrew punctuation; the
+    # SRT the user downloads stays exactly as they reviewed it.
+    burn_srt_path = srt_path
+    if is_rtl(language):
+        burn_srt_path = os.path.join(output_dir, f"{video_name}{suffix}.burn.srt")
+        text_to_srt_file(mark_rtl_lines(srt_content), burn_srt_path)
+
     try:
         duration = get_video_duration(video_path)
     except RuntimeError:
@@ -262,7 +270,7 @@ def run_burn_pipeline(
     _progress(progress_callback, "Burning subtitles into video...", 0.1)
     output_video = burn_subtitles(
         video_path,
-        srt_path,
+        burn_srt_path,
         output_path=os.path.join(output_dir, f"{video_name}_subtitled.mp4"),
         progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p),
         language=language,

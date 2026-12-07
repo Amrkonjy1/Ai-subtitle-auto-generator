@@ -411,6 +411,8 @@ def build_brief(
     source_lang: str | None,
     target_lang: str,
     user_terms: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+    max_attempts: int = 3,
 ) -> TranslationBrief | None:
     """
     One call over the whole transcript to fix tone and terminology up front.
@@ -429,8 +431,21 @@ Prepare a translation brief: summary, genre, the register to use in {target_name
     prompt += f"\nTRANSCRIPT:\n{_sample_transcript(texts)}"
 
     try:
-        return _generate(client, prompt, TranslationBrief, None)
+        # Retried like translation (the glossary is what keeps names
+        # consistent), but fewer times: translation can go on without it.
+        result = run_with_retries(
+            {0: None},
+            lambda _pending: _generate(client, prompt, TranslationBrief, None),
+            lambda brief, _pending: ({0: brief}, {}),
+            max_attempts=max_attempts,
+            sleep=sleep,
+        )
+        if 0 not in result:
+            logger.warning("Translation brief failed after %d attempts, continuing without it", max_attempts)
+        return result.get(0)
     except Exception as exc:
+        if isinstance(exc, TranslationError) and isinstance(exc.__cause__, genai_errors.ClientError):
+            exc = exc.__cause__
         if isinstance(exc, genai_errors.ClientError) and exc.code in (400, 401, 403, 404):
             # Same key and models are used for translation: fail with the real reason.
             raise TranslationError(describe_error(exc, MODEL_CHAIN.models)) from exc
@@ -505,7 +520,7 @@ def translate_segments(
         if cached is not None:
             brief = TranslationBrief.model_validate(cached)
         else:
-            brief = build_brief(client, texts, source_lang, target_lang, user_terms)
+            brief = build_brief(client, texts, source_lang, target_lang, user_terms, sleep=sleep)
             if brief:
                 cache.set("brief", brief_key, brief.model_dump())
     system_instruction = build_system_instruction(source_lang, target_lang, brief)

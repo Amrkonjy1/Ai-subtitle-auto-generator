@@ -139,6 +139,30 @@ def _build_style_string(language: str | None = None, layout: SubtitleLayout | No
     return ",".join(f"{k}={v}" for k, v in style.items())
 
 
+RLM = "\u200f"  # RIGHT-TO-LEFT MARK
+
+
+def mark_rtl_lines(srt_text: str) -> str:
+    """
+    Put a right-to-left mark at both ends of every subtitle text line.
+
+    libass lays out each line with a left-to-right base direction, so the
+    punctuation that ENDS an Arabic or Hebrew line ("ذهبية،", "عتيقة.") is
+    drawn on the right, where the line visually starts. Seen in a real
+    burn. A mark on each side makes the punctuation sit between two RTL
+    characters, so it is drawn on the left where it belongs. Numbers and
+    time lines are left alone; running it twice changes nothing.
+    """
+    out = []
+    for line in srt_text.splitlines():
+        stripped = line.strip(RLM)
+        if not stripped.strip() or "-->" in stripped or stripped.strip().isdigit():
+            out.append(stripped)
+        else:
+            out.append(f"{RLM}{stripped}{RLM}")
+    return "\n".join(out) + ("\n" if srt_text.endswith("\n") else "")
+
+
 def _escape_path_for_filter(path: str) -> str:
     """
     Escape a file path for use in FFmpeg filter strings.

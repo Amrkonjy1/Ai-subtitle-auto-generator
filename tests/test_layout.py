@@ -46,3 +46,31 @@ def test_two_line_break_prefers_punctuation_and_avoids_dangling_articles():
     )
     lines = wrap_text("Here you'll find some of the oldest wonders of the world,", 37).split("\n")
     assert not lines[0].endswith((" the", " of"))
+
+
+def test_rtl_lines_get_direction_marks_so_end_punctuation_sits_on_the_left():
+    from auto_subtitler.video_processor import RLM, mark_rtl_lines
+    srt = "1\n00:00:00,000 --> 00:00:02,000\nتخيل صحارى ذهبية،\nأهرامات عملاقة.\n\n2\n00:00:02,000 --> 00:00:03,000\nنعم\n"
+    marked = mark_rtl_lines(srt)
+    lines = marked.splitlines()
+    assert lines[0] == "1" and "-->" in lines[1] and RLM not in lines[1]
+    assert lines[2] == f"{RLM}تخيل صحارى ذهبية،{RLM}"
+    assert mark_rtl_lines(marked) == marked  # idempotent
+
+
+def test_burn_uses_marked_copy_for_arabic_and_keeps_download_clean(monkeypatch, tmp_path):
+    from auto_subtitler import pipeline
+    from auto_subtitler.video_processor import RLM, subtitle_layout
+    seen = {}
+
+    def fake_burn(video, srt, **kwargs):
+        seen["srt"] = open(srt, encoding="utf-8").read()
+        return str(tmp_path / "out.mp4")
+
+    monkeypatch.setattr(pipeline, "burn_subtitles", fake_burn)
+    monkeypatch.setattr(pipeline, "get_video_duration", lambda path: 2.0)
+    srt = "1\n00:00:00,000 --> 00:00:02,000\nمرحبا.\n"
+    _, final = pipeline.run_burn_pipeline("v.mp4", srt, output_dir=str(tmp_path), language="ar",
+                                          layout=subtitle_layout(720, 1280))
+    assert RLM in seen["srt"]
+    assert RLM not in open(final, encoding="utf-8").read()
