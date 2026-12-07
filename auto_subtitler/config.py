@@ -8,7 +8,9 @@ import platform
 import shutil
 from dotenv import load_dotenv
 
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# The repository root (one level above this package): .env, output/, logs/,
+# ffmpeg_bin/ and fonts/ all live there.
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Load .env from the app folder. Real environment variables win, so a key set
 # in the shell or by a launcher is never silently replaced by a stale file.

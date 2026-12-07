@@ -21,7 +21,7 @@ import logging
 import os
 from typing import Any
 
-from config import CACHE_DIR, CACHE_ENABLED
+from .config import CACHE_DIR, CACHE_ENABLED
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +75,6 @@ class DiskCache:
             os.replace(tmp, path)  # atomic: a crash never leaves half a file
         except OSError as exc:
             logger.warning("Could not write cache entry %s/%s: %s", namespace, key, exc)
-
-
-class NullCache(DiskCache):
-    def __init__(self):
-        super().__init__(directory="", enabled=False)
 
 
 default_cache = DiskCache()

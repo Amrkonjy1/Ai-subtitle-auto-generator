@@ -6,8 +6,8 @@ from tests.fakes import (
     FakeGemini, brief_response, echo_translation, gemini_error, gemini_response,
     ids_in_prompt, lines_in_prompt,
 )
-from transcriber import TranscriptSegment
-from translator import (
+from auto_subtitler.transcriber import TranscriptSegment
+from auto_subtitler.translator import (
     CHECK_FLAG, TOO_LONG_FLAG, UNTRANSLATED_FLAG,
     LineRequest, TranslatedLine, TranslationError,
     build_system_instruction, check_line, translate_lines, translate_segments, validate_batch,
@@ -133,7 +133,7 @@ def test_malformed_json_is_retried():
 # --- translate_segments ----------------------------------------------------
 
 def test_translate_segments_uses_global_ids_across_batches(monkeypatch):
-    import translator
+    from auto_subtitler import translator
     monkeypatch.setattr(translator, "TRANSLATION_BATCH_SIZE", 2)
     client = FakeGemini([echo_translation(), echo_translation()])
     segments = translate_segments(_segments(4), "en", "es", client=client, sleep=NO_SLEEP, use_brief=False)
@@ -179,7 +179,7 @@ def test_same_language_skips_the_api():
 
 
 def test_previous_context_includes_source_and_translation(monkeypatch):
-    import translator
+    from auto_subtitler import translator
     monkeypatch.setattr(translator, "TRANSLATION_BATCH_SIZE", 2)
     client = FakeGemini([echo_translation(), echo_translation()])
     translate_segments(_segments(4), "en", "es", client=client, sleep=NO_SLEEP, use_brief=False)
@@ -189,7 +189,7 @@ def test_previous_context_includes_source_and_translation(monkeypatch):
 # --- brief -------------------------------------------------------------------
 
 def test_brief_glossary_is_sent_with_every_batch(monkeypatch):
-    import translator
+    from auto_subtitler import translator
     monkeypatch.setattr(translator, "TRANSLATION_BATCH_SIZE", 2)
     client = FakeGemini([brief_response(), echo_translation(), echo_translation()])
     translate_segments(_segments(4), "en", "es", client=client, sleep=NO_SLEEP, user_terms="Marco")

@@ -12,9 +12,9 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from config import GEMINI_JUDGE_MODEL
+from auto_subtitler.config import GEMINI_JUDGE_MODEL
 from quality.metrics import Cue
-from translator import _get_language_name
+from auto_subtitler.translator import _get_language_name
 
 MAX_PAIRS = 80
 

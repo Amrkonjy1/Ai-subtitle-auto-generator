@@ -1,6 +1,6 @@
 import os
 
-from languages import script_matches
+from auto_subtitler.languages import script_matches
 from quality.metrics import Cue, chrf_document, chrf_timed, evaluate, load_srt
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "..", "golden", "example-en-ar")

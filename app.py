@@ -11,10 +11,10 @@ import os
 
 import gradio as gr
 
-from config import (
+from auto_subtitler.config import (
     TRANSLATION_MODE, LOG_DIR, OUTPUT_DIR, SERVER_HOST, SERVER_PORT, SUPPORTED_LANGUAGES, check_environment,
 )
-from pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
+from auto_subtitler.pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
 
 logger = logging.getLogger("auto_subtitler")
 

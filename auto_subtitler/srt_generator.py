@@ -9,7 +9,7 @@ import unicodedata
 import pysrt
 from pysrt import SubRipItem, SubRipTime, SubRipFile
 import os
-from config import OUTPUT_DIR
+from .config import OUTPUT_DIR
 
 
 def seconds_to_srt_time(seconds: float) -> SubRipTime:

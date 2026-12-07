@@ -1,24 +1,44 @@
+# --- Secrets ---------------------------------------------------------------
 .env
+.env.*
+!.env.example
+
+# --- Python ----------------------------------------------------------------
 __pycache__/
-*.pyc
-output/
-temp/
-*.wav
-ffmpeg_bin/
-ffmpeg.zip
-ffmpeg_temp/
-.pytest_cache/
+*.py[cod]
+*.egg-info/
 .venv/
 venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
-# Quality measurement
+# --- Runtime data (created by the app) -------------------------------------
+output/
+temp/
+.cache/
+logs/
+*.wav
+
+# --- Local binaries and assets ----------------------------------------------
+# FFmpeg builds and fonts are machine-specific; only their READMEs are tracked.
+ffmpeg_bin/*
+!ffmpeg_bin/README.md
+ffmpeg.zip
+ffmpeg_temp/
+fonts/*
+!fonts/README.md
+
+# --- Quality evaluation ----------------------------------------------------
 quality_reports/
 golden/**/*.mp4
 golden/**/*.mkv
 golden/**/*.mov
 
-# Local runtime data
-.cache/
-logs/
-fonts/*
-!fonts/README.md
+# --- Editors and OS --------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

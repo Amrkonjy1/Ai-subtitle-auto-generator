@@ -9,10 +9,10 @@ import os
 from dataclasses import asdict, dataclass, field
 from typing import Any
 from groq import Groq
-from config import GROQ_API_KEY, WHISPER_MODEL
-from audio_extractor import AudioChunk
-from cache import DiskCache, default_cache, file_digest, make_key
-from languages import normalize_language
+from .config import GROQ_API_KEY, WHISPER_MODEL
+from .audio_extractor import AudioChunk
+from .cache import DiskCache, default_cache, file_digest, make_key
+from .languages import normalize_language
 
 logger = logging.getLogger(__name__)
 

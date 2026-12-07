@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-import audio_extractor
+from auto_subtitler import audio_extractor
 
 
 def test_failed_chunk_raises_instead_of_shifting_later_subtitles(tmp_path, monkeypatch):

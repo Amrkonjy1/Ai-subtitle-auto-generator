@@ -9,7 +9,7 @@ import subprocess
 import json
 import math
 from dataclasses import dataclass
-from config import FFMPEG_PATH, FFPROBE_PATH, TEMP_DIR, MAX_AUDIO_CHUNK_SIZE_MB, CHUNK_DURATION_MINUTES
+from .config import FFMPEG_PATH, FFPROBE_PATH, TEMP_DIR, MAX_AUDIO_CHUNK_SIZE_MB, CHUNK_DURATION_MINUTES
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
-from audio_extractor import AudioChunk
-from transcriber import parse_transcription, transcribe_audio
+from auto_subtitler.audio_extractor import AudioChunk
+from auto_subtitler.transcriber import parse_transcription, transcribe_audio
 
 
 def _response(language, segments, text=""):
@@ -69,7 +69,7 @@ def test_likely_hallucination_is_dropped_and_unclear_audio_flagged():
 
 
 def test_vocabulary_prompt_is_sent_and_truncated(tmp_path):
-    from transcriber import MAX_VOCABULARY_PROMPT_CHARS, vocabulary_prompt
+    from auto_subtitler.transcriber import MAX_VOCABULARY_PROMPT_CHARS, vocabulary_prompt
     assert vocabulary_prompt("") is None
     assert vocabulary_prompt("Marco, Kubernetes\nGroq") == "Marco, Kubernetes, Groq"
     assert len(vocabulary_prompt(", ".join(["word"] * 500))) <= MAX_VOCABULARY_PROMPT_CHARS

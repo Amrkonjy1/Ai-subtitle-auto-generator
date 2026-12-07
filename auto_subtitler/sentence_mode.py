@@ -30,11 +30,11 @@ from typing import Any, Callable
 
 from pydantic import BaseModel
 
-from cache import DiskCache, make_key
-from config import GEMINI_MODEL, TRANSLATION_BATCH_SIZE
-from languages import char_budget
-from srt_generator import _text_width, _tokenize
-from translator import (
+from .cache import DiskCache, make_key
+from .config import GEMINI_MODEL, TRANSLATION_BATCH_SIZE
+from .languages import char_budget
+from .srt_generator import _text_width, _tokenize
+from .translator import (
     CHECK_FLAG, TOO_LONG_FLAG, TOO_LONG_TOLERANCE, LineResult,
     _generate, _get_language_name, check_line, ids_are_trustworthy, run_with_retries,
 )

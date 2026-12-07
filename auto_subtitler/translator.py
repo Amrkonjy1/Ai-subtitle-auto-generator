@@ -28,13 +28,13 @@ from google import genai
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field, ValidationError
 
-from config import (
+from .config import (
     GEMINI_API_KEY, GEMINI_MODEL,
     TRANSLATION_BATCH_SIZE, TRANSLATION_CONTEXT_WINDOW,
     TRANSLATION_MAX_ATTEMPTS, TRANSLATION_MODE, SUPPORTED_LANGUAGES,
 )
-from cache import DiskCache, default_cache, make_key
-from languages import WHISPER_LANGUAGES, char_budget, script_matches
+from .cache import DiskCache, default_cache, make_key
+from .languages import WHISPER_LANGUAGES, char_budget, script_matches
 
 logger = logging.getLogger(__name__)
 
@@ -489,7 +489,7 @@ def translate_segments(
 
     mode = mode or TRANSLATION_MODE
     if mode == "sentences":
-        from sentence_mode import translate_in_sentences
+        from .sentence_mode import translate_in_sentences
         translated = translate_in_sentences(
             segments, client, target_lang, system_instruction, cache, sleep, progress_callback
         )
@@ -567,7 +567,7 @@ def translate_segments(
                 seg.flags.append(flag)
 
     if mode == "sentences":
-        from sentence_mode import absorb_empty_cues
+        from .sentence_mode import absorb_empty_cues
         segments = absorb_empty_cues(segments)
 
     if progress_callback:

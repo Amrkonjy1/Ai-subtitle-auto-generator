@@ -2,13 +2,13 @@ import os
 
 import pytest
 
-import pipeline
-from transcriber import TranscriptSegment
+from auto_subtitler import pipeline
+from auto_subtitler.transcriber import TranscriptSegment
 
 
 def _stub_stages(monkeypatch, tmp_path, detected, segments=None):
     segments = segments or [TranscriptSegment(0, 2, "Hello world"), TranscriptSegment(2, 4, "Good bye")]
-    import jobs
+    from auto_subtitler import jobs
     monkeypatch.setattr(pipeline, "extract_and_chunk", lambda path, **kwargs: ([], 10.0))
     monkeypatch.setattr(pipeline, "transcribe_audio", lambda chunks, **kwargs: (segments, detected))
     monkeypatch.setattr(

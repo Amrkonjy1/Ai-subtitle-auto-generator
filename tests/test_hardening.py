@@ -1,13 +1,13 @@
 import os
 import stat
 
-import cache as cache_mod
-import config
-import jobs
-import video_processor
+from auto_subtitler import cache as cache_mod
+from auto_subtitler import config
+from auto_subtitler import jobs
+from auto_subtitler import video_processor
 from tests.fakes import FakeGemini, echo_translation, gemini_error
-from transcriber import TranscriptSegment
-from translator import translate_segments
+from auto_subtitler.transcriber import TranscriptSegment
+from auto_subtitler.translator import translate_segments
 
 
 # --- cache: a re-run resumes instead of paying again --------------------------
@@ -17,7 +17,7 @@ def _segments(n):
 
 
 def test_rerun_reuses_finished_batches_and_only_calls_for_the_failed_one(tmp_path, monkeypatch):
-    import translator
+    from auto_subtitler import translator
     monkeypatch.setattr(translator, "TRANSLATION_BATCH_SIZE", 2)
     disk = cache_mod.DiskCache(str(tmp_path), enabled=True)
 

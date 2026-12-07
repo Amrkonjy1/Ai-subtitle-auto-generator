@@ -1,14 +1,12 @@
 import json
 from types import SimpleNamespace
 
-import pytest
-
-from sentence_mode import (
+from auto_subtitler.sentence_mode import (
     TIMING_ESTIMATED_FLAG, absorb_empty_cues, group_into_sentences, split_by_timing,
 )
 from tests.fakes import FakeGemini, gemini_error
-from transcriber import TranscriptSegment
-from translator import CHECK_FLAG, UNTRANSLATED_FLAG, translate_segments
+from auto_subtitler.transcriber import TranscriptSegment
+from auto_subtitler.translator import CHECK_FLAG, UNTRANSLATED_FLAG, translate_segments
 
 NO_SLEEP = lambda s: None
 

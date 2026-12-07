@@ -26,8 +26,8 @@ from dataclasses import dataclass, field, asdict
 import pysrt
 from sacrebleu.metrics import CHRF
 
-from languages import reading_speed_limit, script_matches
-from srt_generator import _text_width
+from auto_subtitler.languages import reading_speed_limit, script_matches
+from auto_subtitler.srt_generator import _text_width
 
 # Common professional limits: reading speed per language comes from
 # languages.reading_speed_limit (17 cps for alphabetic scripts), and

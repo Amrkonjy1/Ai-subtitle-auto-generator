@@ -7,8 +7,8 @@ import os
 import platform
 import subprocess
 import re
-from config import FFMPEG_PATH, FONTS_DIR, SUBTITLE_FONT_OVERRIDE, SUBTITLE_STYLE, OUTPUT_DIR
-from languages import LANGUAGE_SCRIPT
+from .config import FFMPEG_PATH, FONTS_DIR, SUBTITLE_FONT_OVERRIDE, SUBTITLE_STYLE, OUTPUT_DIR
+from .languages import LANGUAGE_SCRIPT
 
 # Font per script and OS. Each name is a font that ships with that OS (or
 # with the common Noto packages on Linux), so non-Latin subtitles render as
@@ -169,56 +169,5 @@ def burn_subtitles(
     
     if progress_callback:
         progress_callback("Subtitles burned into video successfully!", 1.0)
-    
-    return output_path
-
-
-def add_subtitle_track(
-    video_path: str,
-    srt_path: str,
-    output_path: str = None,
-    language: str = "eng"
-) -> str:
-    """
-    Add SRT as a soft subtitle track (can be toggled on/off in players).
-    
-    Args:
-        video_path: Path to the input video.
-        srt_path: Path to the SRT file.
-        output_path: Optional output path.
-        language: ISO 639-2 language code for the subtitle track.
-        
-    Returns:
-        Path to the output video with subtitle track.
-    """
-    if output_path is None:
-        base_name = os.path.splitext(os.path.basename(video_path))[0]
-        ext = os.path.splitext(video_path)[1] or ".mp4"
-        output_path = os.path.join(OUTPUT_DIR, f"{base_name}_softsub{ext}")
-    
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    
-    # Determine subtitle codec based on container
-    ext = os.path.splitext(output_path)[1].lower()
-    sub_codec = "mov_text" if ext == ".mp4" else "srt"
-    
-    cmd = [
-        FFMPEG_PATH,
-        "-y",
-        "-i", video_path,
-        "-i", srt_path,
-        "-map", "0:v",          # Video from first input
-        "-map", "0:a",          # Audio from first input
-        "-map", "1",            # Subtitles from second input
-        "-c", "copy",           # Copy all streams
-        "-c:s", sub_codec,      # Subtitle codec
-        "-metadata:s:s:0", f"language={language}",
-        output_path
-    ]
-    
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"FFmpeg softsub failed: {e.stderr}")
     
     return output_path

@@ -1,6 +1,6 @@
 import pytest
 
-from languages import normalize_language
+from auto_subtitler.languages import normalize_language
 
 
 @pytest.mark.parametrize("raw, expected", [

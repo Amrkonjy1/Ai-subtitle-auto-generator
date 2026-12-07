@@ -10,5 +10,5 @@ import pytest
 @pytest.fixture(autouse=True)
 def _no_disk_cache(monkeypatch):
     """Tests must never read or write the user's real .cache folder."""
-    import cache
+    from auto_subtitler import cache
     monkeypatch.setattr(cache.default_cache, "enabled", False)

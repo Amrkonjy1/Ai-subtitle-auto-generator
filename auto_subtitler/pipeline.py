@@ -12,15 +12,15 @@ from dataclasses import dataclass
 
 import logging
 
-from audio_extractor import extract_and_chunk, get_video_duration
-from config import SUPPORTED_LANGUAGES
-from jobs import cleanup_temp, new_job
-from srt_generator import (
+from .audio_extractor import extract_and_chunk, get_video_duration
+from .config import SUPPORTED_LANGUAGES
+from .jobs import cleanup_temp, new_job
+from .srt_generator import (
     generate_srt, merge_short_segments, parse_srt_text, seconds_to_srt_time, srt_to_text, text_to_srt_file,
 )
-from transcriber import transcribe_audio
-from translator import translate_segments, UNTRANSLATED_FLAG
-from video_processor import burn_subtitles
+from .transcriber import transcribe_audio
+from .translator import translate_segments, UNTRANSLATED_FLAG
+from .video_processor import burn_subtitles
 
 logger = logging.getLogger(__name__)
 

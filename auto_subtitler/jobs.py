@@ -16,7 +16,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from config import OUTPUT_DIR, TEMP_DIR
+from .config import OUTPUT_DIR, TEMP_DIR
 
 
 @dataclass(frozen=True)

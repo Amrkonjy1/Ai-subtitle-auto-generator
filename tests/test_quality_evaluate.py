@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 
-import translator
+from auto_subtitler import translator
 from quality import evaluate as evaluate_mod
 from tests.fakes import FakeGemini, brief_response, gemini_response, ids_in_prompt
 

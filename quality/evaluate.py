@@ -59,9 +59,9 @@ def _produce_subtitles(clip: dict, out_path: str, full: bool, mode: str | None =
     changes alone and is not blurred by Whisper's mistakes. Full mode runs
     the real pipeline from the video.
     """
-    from srt_generator import generate_srt
-    from transcriber import TranscriptSegment
-    from translator import UNTRANSLATED_FLAG, translate_segments
+    from auto_subtitler.srt_generator import generate_srt
+    from auto_subtitler.transcriber import TranscriptSegment
+    from auto_subtitler.translator import UNTRANSLATED_FLAG, translate_segments
 
     source_srt = os.path.join(clip["dir"], "source.srt")
     if os.path.isfile(source_srt) and not full:
@@ -70,7 +70,7 @@ def _produce_subtitles(clip: dict, out_path: str, full: bool, mode: str | None =
         untranslated = sum(1 for s in segments if UNTRANSLATED_FLAG in s.flags)
         return generate_srt(segments, output_path=out_path), untranslated
 
-    from pipeline import run_transcription_pipeline
+    from auto_subtitler.pipeline import run_transcription_pipeline
     video = os.path.join(clip["dir"], clip.get("video", "video.mp4"))
     if not os.path.isfile(video):
         raise FileNotFoundError(f"{clip['name']}: no source.srt and no video at {video}")
@@ -93,7 +93,7 @@ def run(golden_dir: str, label: str, full: bool, use_judge: bool, compare: str |
     judge_client = None
     if use_judge:
         from google import genai
-        from config import GEMINI_API_KEY
+        from auto_subtitler.config import GEMINI_API_KEY
         judge_client = genai.Client(api_key=GEMINI_API_KEY)
 
     results = {"label": label, "mode": mode or "default", "created": time.strftime("%Y-%m-%d %H:%M:%S"), "clips": {}}

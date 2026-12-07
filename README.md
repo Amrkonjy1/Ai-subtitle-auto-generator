@@ -1,183 +1,219 @@
-<div align="center">
-  <h1>Auto Subtitler</h1>
-  <p>
-    <strong>A high-performance, AI-driven video transcription and translation pipeline.</strong>
-  </p>
-  <p>
-    <img src="https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python" alt="Python Version" />
-    <img src="https://img.shields.io/badge/FFmpeg-Enabled-green?style=for-the-badge&logo=ffmpeg" alt="FFmpeg" />
-    <img src="https://img.shields.io/badge/Gradio-UI-orange?style=for-the-badge&logo=gradio" alt="Gradio UI" />
-  </p>
-</div>
+# Auto Subtitler
 
----
+[![tests](https://github.com/Amrkonjy1/Ai-subtitle-auto-generator/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Amrkonjy1/Ai-subtitle-auto-generator/actions/workflows/tests.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
-## 📌 Overview
+Auto Subtitler turns a video into a subtitled video in another language. It
+extracts the audio with FFmpeg, transcribes it with Whisper (via the Groq
+API), translates the subtitles with Google Gemini, lets you review and edit
+every line, and then burns the final subtitles into the video.
 
-**Auto Subtitler** is a production-grade application designed to automate the process of adding high-quality, localized subtitles to any video. 
+It runs locally as a small web app. Your video stays on your machine; only
+the audio (to Groq) and the subtitle text (to Gemini) leave it, using your
+own API keys.
 
-By leveraging the speed of **Groq's Whisper API** and the contextual intelligence of **Google's Gemini API**, this tool extracts audio, transcribes it with segment-level timestamp precision, translates the text into 56 languages, and hardcodes (burns) the subtitles directly back into the video—all through a clean, modern web interface.
+## Features
 
-## ✨ Key Features
+- **57 target languages**, with automatic detection of the spoken language.
+- **Long videos**: audio is split into chunks under Groq's 25 MB upload limit, and every chunk keeps its real start time so subtitles stay in sync.
+- **Consistent translation**: one "brief" call builds a glossary of names and terms and a tone for the whole video, which every translation batch then follows.
+- **Readable subtitles**: each line is translated against a character budget derived from how long it stays on screen, then wrapped to 42 columns and two lines (CJK and Thai included).
+- **Per-line validation**: wrong line ids, empty lines, untranslated text and text in the wrong script are retried; lines that still fail are flagged for review, never silently replaced.
+- **Review before render**: an editable table shows the source and translation side by side, with warnings, before anything is burned in.
+- **Hallucination filter**: low-confidence Whisper segments over silence or music (the classic "Thanks for watching!") are dropped.
+- **Custom vocabulary**: names and jargon you type are sent to Whisper and added to the translation glossary.
+- **Resume cache**: finished API results are cached on disk, so re-running after a rate limit or crash does not pay twice.
+- **Script-aware fonts**: a font that can draw the target script is chosen per language and OS.
+- **Measurable quality**: a golden-set evaluator reports chrF and subtitle-standard violations, and compares runs.
+- **Experimental sentence mode**: translates whole sentences and splits them back over the original timings, for languages with a different word order.
 
-- **Blazing Fast Transcription:** Uses Groq's API to transcribe audio in a fraction of the time it takes locally.
-- **Context-Aware AI Translation:** Employs Gemini to translate subtitles in batches, preserving surrounding context to maintain idioms, names, and tone.
-- **Smart Audio Chunking:** Automatically splits large video files into optimal segments to bypass strict API payload limits (e.g., 25MB), dynamically recalculating timestamp offsets on the fly.
-- **Human-in-the-Loop Review:** Provides an editable SRT text interface, allowing you to review and perfect subtitles before rendering the final video.
-- **Zero Local GPU Required:** Runs on any PC; the heavy lifting happens in the Groq and Gemini APIs.
-- **Bundled Processing:** Integrates directly with FFmpeg via Python subprocesses to cleanly extract audio and burn `.ass` styled subtitles.
+## Quick start
 
----
-
-## 🛠️ How It Works (The Pipeline)
-
-The architecture is built on a streamlined, two-phase execution model:
-
-### Phase 1: AI Extraction & Generation
-1. **Audio Extraction:** FFmpeg strips the audio track from the uploaded video.
-2. **Chunking & Offsets:** Audio is sliced into API-friendly chunks (<25MB).
-3. **Transcription:** Groq's Whisper model transcribes the chunks, returning highly accurate segment-level timestamps.
-4. **Contextual Translation:** If a target language is requested, the text is fed into Gemini in sliding-window batches to ensure translations make contextual sense.
-5. **SRT Compilation:** The parsed text and timestamps are compiled into standard SubRip (`.srt`) format with automated line-wrapping for screen readability.
-
-### Phase 2: Review & Render
-6. **User Review:** The generated SRT is presented in the Gradio UI for manual review or correction.
-7. **Subtitle Burning:** Upon approval, FFmpeg burns the subtitles into the video frames using `libass` styling with a font chosen for the subtitle language and your OS.
-
----
-
-## 🚀 Getting Started
-
-Auto Subtitler runs **on your own computer**. Your videos are only sent to
-Groq (audio, for transcription) and Google Gemini (text, for translation),
-using your own API keys. The web page opens at `http://127.0.0.1:7860` and
-is not reachable from other devices.
-
-### Prerequisites
-- Python 3.10 or newer ([python.org](https://www.python.org/downloads/); on Windows tick *Add python.exe to PATH*)
-- FFmpeg (see step 2)
-- A [Groq API key](https://console.groq.com/keys) and a [Gemini API key](https://aistudio.google.com/apikey)
-
-### 1. Install
+**Requirements:** Python 3.10+, FFmpeg, a [Groq API key](https://console.groq.com/keys) and a [Gemini API key](https://aistudio.google.com/apikey).
 
 ```bash
 git clone https://github.com/Amrkonjy1/Ai-subtitle-auto-generator.git
 cd Ai-subtitle-auto-generator
 ```
 
-| Windows | macOS / Linux |
-|---|---|
-| double-click `install.bat` | `./install.sh` |
+### Windows
 
-The installer creates a private Python environment in `.venv/` (so nothing
-conflicts with other Python programs) and creates `.env` from `.env.example`.
+1. Install [Python](https://www.python.org/downloads/) and tick *Add python.exe to PATH*.
+2. Download an FFmpeg build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and copy `ffmpeg.exe` and `ffprobe.exe` into `ffmpeg_bin\`.
+3. Double-click `install.bat`. It creates a virtual environment in `.venv\` and a `.env` file.
+4. Open `.env` and paste your API keys.
+5. Double-click `run.bat`.
 
-### 2. FFmpeg
+### macOS
 
-- **Windows:** download a build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) and copy `ffmpeg.exe` and `ffprobe.exe` into the `ffmpeg_bin` folder.
-- **macOS:** `brew install ffmpeg`
-- **Linux:** `sudo apt install ffmpeg` (or your distribution's package manager)
-
-A copy in `ffmpeg_bin/` always wins over the system one.
-
-### 3. API keys
-
-Open `.env` and paste your keys:
-
-```env
-GROQ_API_KEY=your_groq_key_here
-GEMINI_API_KEY=your_gemini_key_here
+```bash
+brew install ffmpeg
+./install.sh          # creates .venv/ and .env
+# edit .env and paste your API keys
+./run.sh
 ```
 
-Other optional settings (model names, font, port) are listed in `.env.example`.
-Variables already set in your shell take priority over `.env`.
+### Linux
 
-### 4. Run
+```bash
+sudo apt install ffmpeg python3-venv   # or your distribution's equivalent
+./install.sh                           # creates .venv/ and .env
+# edit .env and paste your API keys
+./run.sh
+```
 
-| Windows | macOS / Linux |
-|---|---|
-| double-click `run.bat` | `./run.sh` |
+The app opens at <http://127.0.0.1:7860>. If a key or FFmpeg is missing, the
+page says so at the top.
 
-The browser opens automatically. If something is missing (keys, FFmpeg),
-the page says so at the top.
+### Manual setup
 
-### Where things are saved
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env               # then add your keys
+python app.py
+```
 
-| Folder | What | Safe to delete? |
+## Configuration
+
+Settings are read from `.env` in the repository root. Variables already set
+in your shell take priority. See [`.env.example`](.env.example).
+
+| Variable | Default | Description |
 |---|---|---|
-| `output/<video>-<date>-<id>/` | One folder per run: translated SRT, original-language SRT, your edited SRT and the subtitled video | Yes, once you have your files |
-| `.cache/` | Finished API results, so re-running a video after an error does not pay twice | Yes |
-| `logs/app.log` | Detailed log; **attach it to bug reports** (it never contains your API keys) | Yes |
-| `temp/` | Extracted audio, deleted automatically after transcription | Yes |
+| `GROQ_API_KEY` | *(required)* | Used for Whisper transcription. |
+| `GEMINI_API_KEY` | *(required)* | Used for translation. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model for translation. Change it if your key reports "model not found". |
+| `GEMINI_JUDGE_MODEL` | same as `GEMINI_MODEL` | Model used by the optional quality judge (`--judge`). |
+| `WHISPER_MODEL` | `whisper-large-v3` | Groq Whisper model; `whisper-large-v3-turbo` is faster and cheaper. |
+| `TRANSLATION_MODE` | `lines` | `lines` translates each subtitle line; `sentences` (experimental) translates whole sentences and splits them back. Can also be toggled per run in the UI. |
+| `SUBTITLE_FONT` | *(per language)* | Force one font family for every language. |
+| `AUTO_SUBTITLER_HOST` | `127.0.0.1` | Bind address. Keep it local: `0.0.0.0` exposes the app, and your API keys, to your network. |
+| `AUTO_SUBTITLER_PORT` | `7860` | Web UI port. |
+| `AUTO_SUBTITLER_CACHE` | `1` | Set to `0` to disable the resume cache. |
 
-### Troubleshooting
+## How it works
 
-- **Subtitles show empty boxes:** your system has no font for that script. Put a font (for example [Noto](https://fonts.google.com/noto)) in the `fonts/` folder; see `fonts/README.md`.
-- **"model not found" from Gemini:** set `GEMINI_MODEL` in `.env` to a model your key can use.
-- **Some lines say they could not be translated:** usually a rate limit. They are listed in the review table; run again later and the finished parts come from the cache.
+The app runs in two phases so a person can review the subtitles before the
+slow, irreversible render.
 
----
+```mermaid
+flowchart LR
+    V[Video] --> A[Extract and chunk audio<br/>FFmpeg]
+    A --> T[Transcribe<br/>Groq Whisper]
+    T --> B[Translation brief<br/>glossary + tone]
+    B --> TR[Batch translate<br/>Gemini]
+    TR --> C{Validate<br/>each line}
+    C -- retry failed lines --> TR
+    C --> S[Merge, wrap,<br/>write SRT]
+    S --> R[Review and edit<br/>in the UI]
+    R --> BURN[Burn subtitles<br/>FFmpeg + libass]
+```
 
-## 🎯 Translation Quality
+**Phase 1: transcribe and translate**
 
-Translation runs in three steps: a **brief** (one call reads the whole
-transcript and fixes a glossary of names and terms plus the tone), **batch
-translation** with each line's on-screen time and character budget, and
-**validation** of every line (right line id, target script, not a copy of
-the source). Lines that still fail are flagged in the review table, never
-replaced by placeholder text.
+1. **Audio extraction** (`audio_extractor.py`): FFmpeg extracts mono audio and splits it into chunks under Groq's upload limit. Each chunk carries its start offset.
+2. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. The language is detected if you did not pick one.
+3. **Translation** (`translator.py`): a brief call reads the transcript and returns a summary, tone and glossary. Lines are then sent in batches of 30 with neighbouring context, their on-screen duration and a character budget. Responses use a structured (Pydantic) schema and are validated line by line; only failing lines are re-sent, with exponential backoff on rate limits.
+4. **SRT generation** (`srt_generator.py`): short segments are merged, text is wrapped by display width, and both the translated and original-language SRT files are written.
 
-**Sentence mode (experimental, off by default).** Whisper cuts lines where
-the speaker pauses, often mid-sentence, and languages with a different word
-order (Arabic, Japanese, Turkish, German...) cannot be cut at the same point.
-Tick *Translate whole sentences* in the UI, or set `TRANSLATION_MODE=sentences`
-in `.env`, to translate each sentence as one unit and split it back over the
-original timings. Compare both modes on your golden set before switching:
-`python -m quality.evaluate run golden --label sentences --mode sentences --compare quality_reports/baseline.json`.
+**Phase 2: review and render**
 
-To measure a change instead of guessing, build a small golden set and run:
+5. **Review** (`app.py`): the UI shows an editable table and the raw SRT. Edited SRT is validated before rendering.
+6. **Burn** (`video_processor.py`): FFmpeg's `subtitles` filter renders the SRT into the video with a font suited to the target script.
+
+`pipeline.py` orchestrates both phases. Each run gets its own folder under
+`output/` (`jobs.py`), and API results are cached in `.cache/` (`cache.py`).
+
+### Design notes
+
+- **Dependency injection for external services.** The Gemini client, the cache and the `sleep` function are parameters, so the whole pipeline is tested with fakes and no network.
+- **Fail visibly.** A line that cannot be translated keeps its source text and is flagged in the review table rather than replaced with placeholder text.
+- **Secure by default.** The server binds to `127.0.0.1`, and API keys are never written to the log.
+
+## Project structure
+
+```
+.
+├── app.py                  # Gradio web UI and logging setup (entry point)
+├── auto_subtitler/         # Application package
+│   ├── pipeline.py         #   Orchestrates the two phases
+│   ├── audio_extractor.py  #   FFmpeg audio extraction and chunking
+│   ├── transcriber.py      #   Groq Whisper client and hallucination filter
+│   ├── translator.py       #   Brief, batched translation, validation, retries
+│   ├── sentence_mode.py    #   Experimental sentence-level translation
+│   ├── srt_generator.py    #   Line wrapping, segment merging, SRT I/O
+│   ├── video_processor.py  #   Subtitle burning and font selection
+│   ├── languages.py        #   Language codes, scripts, reading-speed limits
+│   ├── jobs.py             #   Per-run output folders
+│   ├── cache.py            #   On-disk resume cache
+│   └── config.py           #   Settings from .env and startup checks
+├── quality/                # Translation quality metrics and evaluator
+├── golden/                 # Golden-set clips for quality evaluation
+├── tests/                  # pytest suite (no network, no API keys)
+├── fonts/                  # Optional custom fonts (not tracked)
+├── ffmpeg_bin/             # Optional bundled FFmpeg (not tracked)
+├── install.sh / install.bat
+└── run.sh / run.bat
+```
+
+Files created at runtime:
+
+| Folder | Contents | Safe to delete? |
+|---|---|---|
+| `output/<video>-<date>-<id>/` | Translated SRT, original-language SRT, edited SRT and the subtitled video | Yes, once you have your files |
+| `.cache/` | Cached API results used to resume a failed run | Yes |
+| `logs/app.log` | Detailed log, rotated at 5 MB; contains no API keys | Yes |
+| `temp/` | Extracted audio, removed after transcription | Yes |
+
+## Quality evaluation
+
+Translation changes are measured, not guessed. The `quality` package scores
+output against a small golden set of human-corrected subtitles:
 
 ```bash
 pip install -r requirements-dev.txt
+
+# Record a baseline
 python -m quality.evaluate run golden --label baseline
-# ...change something...
+
+# After a change, compare against it
 python -m quality.evaluate run golden --label my-change --compare quality_reports/baseline.json
+
+# Compare the experimental sentence mode
+python -m quality.evaluate run golden --label sentences --mode sentences --compare quality_reports/baseline.json
 ```
 
-See [`golden/README.md`](golden/README.md) for how to build the set and read the scores.
+Useful flags: `--full` runs the whole pipeline from the clip's video instead
+of translating the human transcript, and `--judge` adds a 1 to 5 rating from
+a second model. Reports are written to `quality_reports/<label>.json` and
+`.md`.
 
----
+Metrics include chrF (document-level and per 30-second window, which also
+catches lines that land on the wrong timestamp), reading-speed violations,
+line-width and line-count violations, wrong-script lines and untranslated
+lines. See [`golden/README.md`](golden/README.md) for how to build a golden
+set and read the scores.
 
-## 🧪 Tests
+## Tests
 
 ```bash
 pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Tests use fake Groq and Gemini clients, so they need no API keys or network.
+The suite uses fake Groq and Gemini clients, so it needs no API keys or
+network access. It covers chunk offsets, transcript parsing and
+hallucination filtering, translation retries and validation, sentence mode,
+line wrapping for CJK and Thai, SRT validation, the resume cache and the
+quality metrics. CI runs it on Ubuntu and Windows for every push and pull
+request.
 
----
+## Troubleshooting
 
-## 📂 Project Structure
-
-- `app.py`: Gradio interface, logging setup.
-- `pipeline.py`: chains extraction, transcription, translation and rendering; validates edited SRT.
-- `audio_extractor.py`: FFmpeg audio extraction and chunking (each chunk keeps its real start time).
-- `transcriber.py`: Groq Whisper client, hallucination filter, vocabulary prompt.
-- `translator.py`: brief, batched translation, per-line validation and retries.
-- `sentence_mode.py`: experimental sentence-level translation (group, translate, split back).
-- `languages.py`: language codes, script detection, reading-speed limits.
-- `srt_generator.py`: line wrapping (incl. CJK and Thai), segment merging, SRT writing.
-- `video_processor.py`: burning subtitles with a font chosen per language.
-- `jobs.py`, `cache.py`: per-run folders and the resume cache.
-- `quality/`: metrics and the evaluation harness. `tests/`: pytest suite.
-- `config.py`: settings from `.env`, folders and the startup checks.
-
----
-
-## 🤝 Contributing
-Contributions, issues, and feature requests are welcome. Feel free to check the issues page if you want to contribute.
-
-## 📝 License
-This project is open source and available under the [MIT License](LICENSE).
+- **Subtitles show empty boxes:** no installed font covers that script. Add one (for example [Noto](https://fonts.google.com/noto)) to `fonts/`; see [`fonts/README.md`](fonts/README.md).
+- **"model not found" from Gemini:** set `GEMINI_MODEL` in `.env` to a model your key can use.
+- **Some lines could not be translated:** usually a rate limit. They are flagged in the review table; run again later and finished batches come from the cache.
+- **Anything else:** check `logs/app.log`.

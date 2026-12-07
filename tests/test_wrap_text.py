@@ -1,5 +1,5 @@
-from srt_generator import wrap_text, merge_short_segments, _text_width
-from transcriber import TranscriptSegment
+from auto_subtitler.srt_generator import wrap_text, merge_short_segments, _text_width
+from auto_subtitler.transcriber import TranscriptSegment
 
 
 def _words(text):
