@@ -16,3 +16,9 @@ quality_reports/
 golden/**/*.mp4
 golden/**/*.mkv
 golden/**/*.mov
+
+# Local runtime data
+.cache/
+logs/
+fonts/*
+!fonts/README.md
