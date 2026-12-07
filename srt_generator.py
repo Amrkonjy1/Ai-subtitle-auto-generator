@@ -252,16 +252,15 @@ def text_to_srt_file(srt_text: str, output_path: str) -> str:
 
 
 def parse_srt_text(srt_text: str) -> SubRipFile:
-    """Parse SRT text content into a SubRipFile object for validation."""
-    import tempfile
-    
-    # Write to temp file for pysrt to parse
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".srt", delete=False, encoding="utf-8") as f:
-        f.write(srt_text)
-        temp_path = f.name
-    
+    """
+    Parse SRT text strictly, for validation before burning.
+
+    pysrt's default silently skips broken blocks, which would make edited
+    subtitles vanish from the video without any error. ERROR_RAISE surfaces
+    the first broken block instead.
+    """
     try:
-        srt_file = pysrt.open(temp_path, encoding="utf-8")
-        return srt_file
-    finally:
-        os.unlink(temp_path)
+        return SubRipFile.from_string(srt_text, error_handling=SubRipFile.ERROR_RAISE)
+    except pysrt.Error as exc:
+        detail = exc.args[1].strip().splitlines()[:3] if len(exc.args) > 1 else []
+        raise ValueError("Broken subtitle block near: " + " / ".join(detail)) from exc

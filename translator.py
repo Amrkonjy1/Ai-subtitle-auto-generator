@@ -33,6 +33,7 @@ from config import (
     TRANSLATION_BATCH_SIZE, TRANSLATION_CONTEXT_WINDOW,
     TRANSLATION_MAX_ATTEMPTS, SUPPORTED_LANGUAGES,
 )
+from cache import DiskCache, default_cache, make_key
 from languages import WHISPER_LANGUAGES, char_budget, script_matches
 
 logger = logging.getLogger(__name__)
@@ -383,6 +384,7 @@ def translate_segments(
     sleep: Callable[[float], None] = time.sleep,
     user_terms: str = "",
     use_brief: bool = True,
+    cache: DiskCache | None = None,
 ) -> list:
     """
     Translate all segments using Gemini API in context-aware batches.
@@ -420,12 +422,21 @@ def translate_segments(
         return segments
 
     client = client or genai.Client(api_key=GEMINI_API_KEY)
+    cache = cache or default_cache
 
     brief = None
     if use_brief:
         if progress_callback:
             progress_callback("Reading the whole transcript to build a glossary...", 0.0)
-        brief = build_brief(client, [s.text for s in segments], source_lang, target_lang, user_terms)
+        texts = [s.text for s in segments]
+        brief_key = make_key("brief-v1", GEMINI_MODEL, texts, source_lang, target_lang, user_terms)
+        cached = cache.get("brief", brief_key)
+        if cached is not None:
+            brief = TranslationBrief.model_validate(cached)
+        else:
+            brief = build_brief(client, texts, source_lang, target_lang, user_terms)
+            if brief:
+                cache.set("brief", brief_key, brief.model_dump())
     system_instruction = build_system_instruction(source_lang, target_lang, brief)
 
     batch_size = TRANSLATION_BATCH_SIZE
@@ -467,10 +478,17 @@ def translate_segments(
         def build_prompt(pending: dict[int, LineRequest]) -> str:
             return _build_translation_prompt(pending, prev_context, next_context)
 
-        results = translate_lines(
-            client, lines, build_prompt, target_lang,
-            system_instruction=system_instruction, sleep=sleep,
-        )
+        batch_key = make_key("batch-v1", GEMINI_MODEL, target_lang, system_instruction, build_prompt(lines))
+        cached = cache.get("translation", batch_key)
+        if cached is not None:
+            results = {int(k): LineResult(v["text"], v["flags"]) for k, v in cached.items()}
+        else:
+            results = translate_lines(
+                client, lines, build_prompt, target_lang,
+                system_instruction=system_instruction, sleep=sleep,
+            )
+            if len(results) == len(lines):  # only complete batches are worth replaying
+                cache.set("translation", batch_key, {k: {"text": v.text, "flags": v.flags} for k, v in results.items()})
         for line_id, result in results.items():
             translated[line_id - 1] = result
 

@@ -35,14 +35,16 @@ def get_video_duration(video_path: str) -> float:
         video_path
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
         info = json.loads(result.stdout)
         return float(info["format"]["duration"])
-    except (subprocess.CalledProcessError, KeyError, json.JSONDecodeError) as e:
+    except FileNotFoundError as e:
+        raise RuntimeError("ffprobe was not found. See the README for how to install FFmpeg.") from e
+    except (subprocess.CalledProcessError, KeyError, ValueError) as e:
         raise RuntimeError(f"Failed to get video duration: {e}")
 
 
-def extract_full_audio(video_path: str, output_path: str = None) -> str:
+def extract_full_audio(video_path: str, output_path: str = None, work_dir: str = TEMP_DIR) -> str:
     """
     Extract audio from video as 16kHz mono WAV (optimal for Whisper).
     
@@ -55,7 +57,7 @@ def extract_full_audio(video_path: str, output_path: str = None) -> str:
     """
     if output_path is None:
         base_name = os.path.splitext(os.path.basename(video_path))[0]
-        output_path = os.path.join(TEMP_DIR, f"{base_name}_audio.wav")
+        output_path = os.path.join(work_dir, f"{base_name}_audio.wav")
     
     cmd = [
         FFMPEG_PATH,
@@ -69,8 +71,12 @@ def extract_full_audio(video_path: str, output_path: str = None) -> str:
     ]
     
     try:
-        subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
+    except FileNotFoundError as e:
+        raise RuntimeError("FFmpeg was not found. See the README for how to install it.") from e
     except subprocess.CalledProcessError as e:
+        if "does not contain any stream" in (e.stderr or "") or "matches no streams" in (e.stderr or ""):
+            raise RuntimeError("This video has no audio track, so there is nothing to transcribe.") from e
         raise RuntimeError(f"FFmpeg audio extraction failed: {e.stderr}")
     
     if not os.path.exists(output_path):
@@ -113,7 +119,7 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
     
     for i in range(num_chunks):
         start_time = i * chunk_duration_sec
-        chunk_path = os.path.join(TEMP_DIR, f"{base_name}_chunk_{i:03d}.wav")
+        chunk_path = os.path.join(os.path.dirname(audio_path), f"{base_name}_chunk_{i:03d}.wav")
         
         cmd = [
             FFMPEG_PATH,
@@ -128,7 +134,7 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
         ]
         
         try:
-            subprocess.run(cmd, capture_output=True, text=True, check=True)
+            subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
         except subprocess.CalledProcessError as e:
             # Fail loudly: skipping a chunk would silently drop up to
             # `chunk_duration_sec` of subtitles from the middle of the video.
@@ -147,13 +153,14 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
     return chunk_paths
 
 
-def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[AudioChunk], float]:
+def extract_and_chunk(video_path: str, progress_callback=None, work_dir: str = TEMP_DIR) -> tuple[list[AudioChunk], float]:
     """
     Full extraction pipeline: extract audio from video and split into chunks.
     
     Args:
         video_path: Path to the input video file.
         progress_callback: Optional callback(message, progress_fraction) for UI updates.
+        work_dir: Folder for the extracted audio (one per run, see jobs.py).
         
     Returns:
         Tuple of (list of AudioChunk, total duration in seconds).
@@ -166,7 +173,7 @@ def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[Aud
     if progress_callback:
         progress_callback(f"Extracting audio ({duration:.0f}s video)...", 0.1)
     
-    audio_path = extract_full_audio(video_path)
+    audio_path = extract_full_audio(video_path, work_dir=work_dir)
     
     if progress_callback:
         progress_callback("Splitting audio into chunks...", 0.5)
@@ -177,14 +184,3 @@ def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[Aud
         progress_callback(f"Audio ready: {len(chunks)} chunk(s)", 1.0)
     
     return chunks, duration
-
-
-def cleanup_temp_files():
-    """Remove all temporary audio files."""
-    if os.path.exists(TEMP_DIR):
-        for f in os.listdir(TEMP_DIR):
-            filepath = os.path.join(TEMP_DIR, f)
-            try:
-                os.remove(filepath)
-            except OSError:
-                pass

@@ -6,11 +6,12 @@ Handles chunked audio files and merges results with offset correction.
 
 import logging
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 from groq import Groq
 from config import GROQ_API_KEY, WHISPER_MODEL
 from audio_extractor import AudioChunk
+from cache import DiskCache, default_cache, file_digest, make_key
 from languages import normalize_language
 
 logger = logging.getLogger(__name__)
@@ -167,6 +168,7 @@ def transcribe_audio(
     progress_callback=None,
     client: Groq | None = None,
     vocabulary: str = "",
+    cache: DiskCache | None = None,
 ) -> tuple[list[TranscriptSegment], str]:
     """
     Transcribe multiple audio chunks and merge results.
@@ -177,11 +179,13 @@ def transcribe_audio(
         progress_callback: Optional callback(message, progress_fraction) for UI updates.
         client: Optional Groq client (injected in tests).
         vocabulary: Names and terms (comma or newline separated) to bias spelling.
+        cache: Where finished chunks are stored, so a re-run resumes.
         
     Returns:
         Tuple of (merged segments, detected ISO-639-1 code or "unknown").
     """
     client = client or Groq(api_key=GROQ_API_KEY)
+    cache = cache or default_cache
     language = normalize_language(language)
     prompt = vocabulary_prompt(vocabulary)
     
@@ -201,9 +205,16 @@ def transcribe_audio(
         chunk_lang = language or detected_language
         
         try:
-            segments, lang = transcribe_chunk(
-                chunk.path, client, chunk_lang, chunk.start, prompt
-            )
+            key = make_key("whisper-v1", WHISPER_MODEL, file_digest(chunk.path), chunk_lang, prompt, chunk.start)
+            cached = cache.get("transcription", key)
+            if cached is not None:
+                segments = [TranscriptSegment(**s) for s in cached["segments"]]
+                lang = cached["language"]
+            else:
+                segments, lang = transcribe_chunk(
+                    chunk.path, client, chunk_lang, chunk.start, prompt
+                )
+                cache.set("transcription", key, {"language": lang, "segments": [asdict(s) for s in segments]})
             
             # Store detected language from first chunk
             if detected_language is None and lang:
