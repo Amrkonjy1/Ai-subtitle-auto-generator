@@ -7,3 +7,6 @@ temp/
 ffmpeg_bin/
 ffmpeg.zip
 ffmpeg_temp/
+.pytest_cache/
+.venv/
+venv/

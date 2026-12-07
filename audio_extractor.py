@@ -8,7 +8,21 @@ import os
 import subprocess
 import json
 import math
+from dataclasses import dataclass
 from config import FFMPEG_PATH, FFPROBE_PATH, TEMP_DIR, MAX_AUDIO_CHUNK_SIZE_MB, CHUNK_DURATION_MINUTES
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    """
+    One slice of the extracted audio.
+
+    `start` is the real position of the slice in the source video. Carrying it
+    with the file (instead of recomputing `index * chunk_length` later) means a
+    missing or shorter chunk can never shift the timestamps of later chunks.
+    """
+    path: str
+    start: float  # seconds from the start of the video
 
 
 def get_video_duration(video_path: str) -> float:
@@ -65,7 +79,7 @@ def extract_full_audio(video_path: str, output_path: str = None) -> str:
     return output_path
 
 
-def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> list[str]:
+def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> list[AudioChunk]:
     """
     Split a WAV audio file into chunks that fit within Groq's size limit.
     
@@ -78,7 +92,7 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
         chunk_duration_sec: Duration of each chunk in seconds. Auto-calculated if None.
         
     Returns:
-        List of paths to audio chunk files.
+        List of AudioChunk (path + real start offset), in time order.
     """
     if chunk_duration_sec is None:
         chunk_duration_sec = CHUNK_DURATION_MINUTES * 60  # 10 minutes default
@@ -89,7 +103,7 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
     # Check if file is small enough to skip chunking
     file_size_mb = os.path.getsize(audio_path) / (1024 * 1024)
     if file_size_mb <= MAX_AUDIO_CHUNK_SIZE_MB:
-        return [audio_path]
+        return [AudioChunk(path=audio_path, start=0.0)]
     
     # Calculate number of chunks needed
     num_chunks = math.ceil(duration / chunk_duration_sec)
@@ -115,10 +129,17 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
         
         try:
             subprocess.run(cmd, capture_output=True, text=True, check=True)
-            if os.path.exists(chunk_path) and os.path.getsize(chunk_path) > 44:  # WAV header is 44 bytes
-                chunk_paths.append(chunk_path)
         except subprocess.CalledProcessError as e:
-            print(f"Warning: Failed to create chunk {i}: {e.stderr}")
+            # Fail loudly: skipping a chunk would silently drop up to
+            # `chunk_duration_sec` of subtitles from the middle of the video.
+            raise RuntimeError(
+                f"FFmpeg failed to cut audio chunk {i + 1}/{num_chunks}: {e.stderr}"
+            ) from e
+
+        # A trailing chunk can be header-only (44 bytes) when the duration is
+        # an exact multiple of the chunk length. That one is safe to skip.
+        if os.path.exists(chunk_path) and os.path.getsize(chunk_path) > 44:
+            chunk_paths.append(AudioChunk(path=chunk_path, start=float(start_time)))
     
     if not chunk_paths:
         raise RuntimeError("Audio chunking produced no valid chunks.")
@@ -126,7 +147,7 @@ def split_audio_into_chunks(audio_path: str, chunk_duration_sec: int = None) -> 
     return chunk_paths
 
 
-def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[str], float]:
+def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[AudioChunk], float]:
     """
     Full extraction pipeline: extract audio from video and split into chunks.
     
@@ -135,7 +156,7 @@ def extract_and_chunk(video_path: str, progress_callback=None) -> tuple[list[str
         progress_callback: Optional callback(message, progress_fraction) for UI updates.
         
     Returns:
-        Tuple of (list of chunk file paths, total duration in seconds).
+        Tuple of (list of AudioChunk, total duration in seconds).
     """
     if progress_callback:
         progress_callback("Getting video information...", 0.0)
