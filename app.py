@@ -5,14 +5,46 @@ Two-phase workflow:
   Phase 2: Edit SRT → Burn subtitles → Download final video + SRT
 """
 
-import gradio as gr
+import logging
+import logging.handlers
 import os
-from pipeline import run_transcription_pipeline, run_burn_pipeline
-from config import SUPPORTED_LANGUAGES, GEMINI_API_KEY, GROQ_API_KEY
 
-# --- State ---
-current_video_path = None
-current_srt_path = None
+import gradio as gr
+
+from config import (
+    TRANSLATION_MODE, LOG_DIR, OUTPUT_DIR, SERVER_HOST, SERVER_PORT, SUPPORTED_LANGUAGES, check_environment,
+)
+from pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
+
+logger = logging.getLogger("auto_subtitler")
+
+
+def setup_logging() -> str:
+    """
+    Log to the console and to logs/app.log (rotated at 5 MB, 3 files kept).
+
+    When something goes wrong on a user's machine, that file is what they
+    attach to a bug report: it has every API retry, rejected batch and
+    FFmpeg error, which the UI only summarises. API keys are never logged.
+    """
+    log_path = os.path.join(LOG_DIR, "app.log")
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    file_handler = logging.handlers.RotatingFileHandler(
+        log_path, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+    )
+    file_handler.setFormatter(formatter)
+    console = logging.StreamHandler()
+    console.setFormatter(formatter)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.handlers[:] = [file_handler, console]
+    # Third-party HTTP clients log every request at INFO; keep the file useful.
+    for noisy in ("httpx", "httpcore", "google_genai", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    return log_path
+
+
+AUTO_DETECT = "Auto-detect"
 
 
 def get_language_choices():
@@ -20,9 +52,14 @@ def get_language_choices():
     return sorted([f"{name} ({code})" for code, name in SUPPORTED_LANGUAGES.items()])
 
 
+def get_source_language_choices():
+    """Source dropdown: auto-detect first, then every language."""
+    return [AUTO_DETECT] + get_language_choices()
+
+
 def parse_language_choice(choice: str) -> str:
     """Extract language code from dropdown choice like 'English (en)'."""
-    if not choice:
+    if not choice or choice == AUTO_DETECT:
         return ""
     # Extract code from parentheses
     if "(" in choice and ")" in choice:
@@ -30,55 +67,61 @@ def parse_language_choice(choice: str) -> str:
     return choice
 
 
-def phase1_transcribe(video_file, target_language, progress=gr.Progress(track_tqdm=False)):
+def phase1_transcribe(video_file, source_language, target_language, vocabulary, sentence_mode, progress=gr.Progress(track_tqdm=False)):
     """
     Phase 1: Transcribe video and translate subtitles.
     Returns SRT content for review.
     """
-    global current_video_path
-    
     if video_file is None:
         raise gr.Error("Please upload a video file first!")
     
-    # Get the video file path
-    video_path = video_file if isinstance(video_file, str) else video_file
-    current_video_path = video_path
+    video_path = video_file
     
     target_code = parse_language_choice(target_language)
     if not target_code:
         raise gr.Error("Please select a target language!")
     
-    # Validate API keys
-    if not GROQ_API_KEY:
-        raise gr.Error("Groq API key not found! Please check your .env file.")
-    if not GEMINI_API_KEY:
-        raise gr.Error("Gemini API key not found! Please check your .env file.")
+    problems = check_environment()
+    if problems:
+        raise gr.Error(" ".join(problems))
     
     def progress_callback(message, fraction):
         progress(fraction, desc=message)
     
     try:
-        srt_content, detected_lang, srt_path = run_transcription_pipeline(
+        result = run_transcription_pipeline(
             video_path=video_path,
             target_lang=target_code,
-            progress_callback=progress_callback
+            source_lang=parse_language_choice(source_language) or None,
+            progress_callback=progress_callback,
+            vocabulary=vocabulary or "",
+            translation_mode="sentences" if sentence_mode else "lines",
         )
         
-        detected_name = SUPPORTED_LANGUAGES.get(detected_lang, detected_lang)
+        detected_name = SUPPORTED_LANGUAGES.get(result.detected_lang, result.detected_lang)
         status_msg = f"Detected: **{detected_name}** → Target: **{SUPPORTED_LANGUAGES.get(target_code, target_code)}**"
+        flagged = sum(1 for seg in result.segments if seg.flags)
+        if result.untranslated:
+            status_msg += f"  \n**{result.untranslated} line(s) could not be translated** and are still in the original language."
+        if flagged:
+            status_msg += f"  \n{flagged} line(s) have warnings: check the Warnings column below."
         
         return (
-            srt_content,       # SRT text area
-            status_msg,        # Status message
-            srt_path,          # Hidden SRT path
+            result.srt_content,   # SRT text area
+            status_msg,           # Status message
+            result.srt_path,      # Hidden SRT path
             gr.update(interactive=True, variant="primary"),  # Enable burn button
+            result.review_rows(), # Side-by-side review table
+            result.source_srt_path,  # Original-language SRT download
+            {"output_dir": result.output_dir, "language": result.target_lang},  # for phase 2
         )
         
     except Exception as e:
-        raise gr.Error(f"Transcription failed: {str(e)}")
+        logger.exception("Phase 1 failed for %s", video_path)
+        raise gr.Error(f"Transcription failed: {str(e)} (details in logs/app.log)")
 
 
-def phase2_burn(video_file, srt_content, progress=gr.Progress(track_tqdm=False)):
+def phase2_burn(video_file, srt_content, run_info, progress=gr.Progress(track_tqdm=False)):
     """
     Phase 2: Burn the (edited) SRT into the video.
     """
@@ -88,7 +131,8 @@ def phase2_burn(video_file, srt_content, progress=gr.Progress(track_tqdm=False))
     if not srt_content or not srt_content.strip():
         raise gr.Error("SRT content is empty! Please generate subtitles first.")
     
-    video_path = video_file if isinstance(video_file, str) else video_file
+    video_path = video_file
+    run_info = run_info or {}
     
     def progress_callback(message, fraction):
         progress(fraction, desc=message)
@@ -97,7 +141,9 @@ def phase2_burn(video_file, srt_content, progress=gr.Progress(track_tqdm=False))
         output_video, output_srt = run_burn_pipeline(
             video_path=video_path,
             srt_content=srt_content,
-            progress_callback=progress_callback
+            progress_callback=progress_callback,
+            output_dir=run_info.get("output_dir"),
+            language=run_info.get("language"),
         )
         
         return (
@@ -106,8 +152,11 @@ def phase2_burn(video_file, srt_content, progress=gr.Progress(track_tqdm=False))
             "Subtitled video is ready! Download below."  # Status
         )
         
+    except ValueError as e:  # invalid SRT after editing
+        raise gr.Error(str(e))
     except Exception as e:
-        raise gr.Error(f"Subtitle burning failed: {str(e)}")
+        logger.exception("Phase 2 failed for %s", video_path)
+        raise gr.Error(f"Subtitle burning failed: {str(e)} (details in logs/app.log)")
 
 
 # --- Custom CSS ---
@@ -200,19 +249,19 @@ custom_css = """
 """
 
 
+# Gradio 6 takes theme and css in launch(), not in the Blocks constructor.
+THEME = gr.themes.Soft(
+    primary_hue="violet",
+    secondary_hue="purple",
+    neutral_hue="slate",
+    font=["system-ui", "sans-serif"],  # no Google Fonts download: works offline
+)
+
+
 def create_ui():
     """Create and configure the Gradio interface."""
     
-    with gr.Blocks(
-        title="Auto Subtitler — AI-Powered Video Subtitles",
-        css=custom_css,
-        theme=gr.themes.Soft(
-            primary_hue="violet",
-            secondary_hue="purple",
-            neutral_hue="slate",
-            font=[gr.themes.GoogleFont("Inter"), "system-ui", "sans-serif"],
-        ),
-    ) as app:
+    with gr.Blocks(title="Auto Subtitler — AI-Powered Video Subtitles") as app:
         
         # --- Header ---
         gr.HTML("""
@@ -222,8 +271,16 @@ def create_ui():
             </div>
         """)
         
-        # Hidden state
+        # Hidden state (per browser session, not module globals)
         srt_path_state = gr.State(value=None)
+        run_state = gr.State(value=None)
+
+        problems = check_environment()
+        if problems:
+            gr.Markdown(
+                "**Setup needed before the first run:**\n\n" + "\n".join(f"- {p}" for p in problems),
+                elem_classes="status-box",
+            )
         
         # ========================
         # PHASE 1: Transcribe & Translate
@@ -240,12 +297,33 @@ def create_ui():
                     )
                 
                 with gr.Column(scale=1):
+                    source_lang = gr.Dropdown(
+                        choices=get_source_language_choices(),
+                        value=AUTO_DETECT,
+                        label="Spoken Language",
+                        info="Set it if the video starts with music or another language",
+                        filterable=True,
+                    )
+
                     target_lang = gr.Dropdown(
                         choices=get_language_choices(),
                         value="English (en)",
                         label="Target Subtitle Language",
                         info="The language you want the subtitles in",
                         filterable=True,
+                    )
+
+                    vocabulary = gr.Textbox(
+                        label="Names and terms (optional)",
+                        placeholder="e.g. Marco, Kubernetes, Al-Azhar",
+                        info="Helps spell and translate them the same way every time",
+                        lines=2,
+                    )
+
+                    sentence_mode = gr.Checkbox(
+                        value=TRANSLATION_MODE == "sentences",
+                        label="Translate whole sentences (experimental)",
+                        info="Better grammar for languages with different word order; lines may shift slightly within a sentence",
                     )
                     
                     transcribe_btn = gr.Button(
@@ -269,6 +347,17 @@ def create_ui():
                 "*Review the generated SRT below. Edit any mistakes, then click 'Burn Subtitles' to embed them in the video.*",
             )
             
+            review_table = gr.Dataframe(
+                headers=REVIEW_HEADERS,
+                label="Review: original and subtitle side by side (fix lines in the SRT editor below)",
+                interactive=False,
+                wrap=True,
+                max_height=400,
+                column_widths=["5%", "10%", "35%", "35%", "15%"],
+            )
+
+            source_srt_file = gr.File(label="Original-language SRT")
+
             srt_editor = gr.Textbox(
                 label="SRT Subtitle Content (editable)",
                 placeholder="Subtitles will appear here after transcription...",
@@ -321,14 +410,14 @@ def create_ui():
         # Phase 1: Transcribe
         transcribe_btn.click(
             fn=phase1_transcribe,
-            inputs=[video_input, target_lang],
-            outputs=[srt_editor, status_display, srt_path_state, burn_btn],
+            inputs=[video_input, source_lang, target_lang, vocabulary, sentence_mode],
+            outputs=[srt_editor, status_display, srt_path_state, burn_btn, review_table, source_srt_file, run_state],
         )
         
         # Phase 2: Burn subtitles
         burn_btn.click(
             fn=phase2_burn,
-            inputs=[video_input, srt_editor],
+            inputs=[video_input, srt_editor, run_state],
             outputs=[output_video, output_srt, output_status],
         )
     
@@ -337,11 +426,19 @@ def create_ui():
 
 # --- Main entry point ---
 if __name__ == "__main__":
+    log_path = setup_logging()
+    for problem in check_environment():
+        logger.warning(problem)
+    logger.info("Auto Subtitler starting on http://%s:%s (log: %s)", SERVER_HOST, SERVER_PORT, log_path)
     app = create_ui()
     app.queue()
     app.launch(
-        server_name="0.0.0.0",
-        server_port=7860,
+        server_name=SERVER_HOST,
+        server_port=SERVER_PORT,
         share=False,
         show_error=True,
+        inbrowser=True,
+        allowed_paths=[OUTPUT_DIR],  # results live in output/, even if started from another folder
+        theme=THEME,
+        css=custom_css,
     )
