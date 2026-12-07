@@ -35,7 +35,7 @@ def test_translation_keeps_original_text_and_writes_both_srts(monkeypatch, tmp_p
     _stub_stages(monkeypatch, tmp_path, detected="en")
     called = {}
 
-    def fake_translate(segments, source_lang, target_lang, progress_callback=None, user_terms=""):
+    def fake_translate(segments, source_lang, target_lang, progress_callback=None, user_terms="", mode=None):
         called["args"] = (source_lang, target_lang, user_terms)
         segments[0].text = "Hola mundo"
         segments[1].flags.append("untranslated")

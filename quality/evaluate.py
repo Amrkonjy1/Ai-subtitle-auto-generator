@@ -9,6 +9,10 @@ Usage (from the repository root):
     # After a change, score again and compare with the baseline
     python -m quality.evaluate run golden --label glossary --compare quality_reports/baseline.json
 
+    # Compare the two translation modes on the same clips
+    python -m quality.evaluate run golden --label lines --mode lines
+    python -m quality.evaluate run golden --label sentences --mode sentences --compare quality_reports/lines.json
+
     # Score any SRT without calling an API
     python -m quality.evaluate score output/video.srt --target ar --reference golden/clip1/reference.srt
 
@@ -46,7 +50,7 @@ def _load_clip(clip_dir: str) -> dict | None:
     return meta
 
 
-def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int]:
+def _produce_subtitles(clip: dict, out_path: str, full: bool, mode: str | None = None) -> tuple[str, int]:
     """
     Run the app on one clip and return (srt path, untranslated line count).
 
@@ -62,7 +66,7 @@ def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int]
     source_srt = os.path.join(clip["dir"], "source.srt")
     if os.path.isfile(source_srt) and not full:
         segments = [TranscriptSegment(c.start, c.end, c.flat_text) for c in load_srt(source_srt)]
-        segments = translate_segments(copy.deepcopy(segments), clip["source_lang"], clip["target_lang"])
+        segments = translate_segments(copy.deepcopy(segments), clip["source_lang"], clip["target_lang"], mode=mode)
         untranslated = sum(1 for s in segments if UNTRANSLATED_FLAG in s.flags)
         return generate_srt(segments, output_path=out_path), untranslated
 
@@ -70,13 +74,15 @@ def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int]
     video = os.path.join(clip["dir"], clip.get("video", "video.mp4"))
     if not os.path.isfile(video):
         raise FileNotFoundError(f"{clip['name']}: no source.srt and no video at {video}")
-    result = run_transcription_pipeline(video, clip["target_lang"], source_lang=clip.get("source_lang"))
+    result = run_transcription_pipeline(
+        video, clip["target_lang"], source_lang=clip.get("source_lang"), translation_mode=mode
+    )
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(result.srt_content)
     return out_path, result.untranslated
 
 
-def run(golden_dir: str, label: str, full: bool, use_judge: bool, compare: str | None) -> dict:
+def run(golden_dir: str, label: str, full: bool, use_judge: bool, compare: str | None, mode: str | None = None) -> dict:
     clips = [c for c in (_load_clip(os.path.join(golden_dir, d)) for d in sorted(os.listdir(golden_dir))) if c]
     if not clips:
         sys.exit(f"No clips found in {golden_dir} (each clip folder needs a clip.json; see golden/README.md)")
@@ -90,11 +96,11 @@ def run(golden_dir: str, label: str, full: bool, use_judge: bool, compare: str |
         from config import GEMINI_API_KEY
         judge_client = genai.Client(api_key=GEMINI_API_KEY)
 
-    results = {"label": label, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "clips": {}}
+    results = {"label": label, "mode": mode or "default", "created": time.strftime("%Y-%m-%d %H:%M:%S"), "clips": {}}
     for clip in clips:
         print(f"== {clip['name']} ({clip.get('source_lang', '?')} -> {clip['target_lang']})")
         started = time.monotonic()
-        hyp_path, untranslated = _produce_subtitles(clip, os.path.join(out_dir, f"{clip['name']}.srt"), full)
+        hyp_path, untranslated = _produce_subtitles(clip, os.path.join(out_dir, f"{clip['name']}.srt"), full, mode)
         hypothesis = load_srt(hyp_path)
         ref_path = os.path.join(clip["dir"], "reference.srt")
         reference = load_srt(ref_path) if os.path.isfile(ref_path) else None
@@ -194,6 +200,7 @@ def main(argv: list[str] | None = None) -> None:
     run_p.add_argument("--full", action="store_true", help="transcribe from video even when source.srt exists")
     run_p.add_argument("--judge", action="store_true", help="also ask a model to rate fluency and accuracy")
     run_p.add_argument("--compare", help="earlier report JSON to compare with")
+    run_p.add_argument("--mode", choices=["lines", "sentences"], help="translation mode (default: TRANSLATION_MODE)")
 
     score_p = sub.add_parser("score", help="score one SRT file (no API calls)")
     score_p.add_argument("srt")
@@ -202,7 +209,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     if args.command == "run":
-        run(args.golden_dir, args.label, args.full, args.judge, args.compare)
+        run(args.golden_dir, args.label, args.full, args.judge, args.compare, args.mode)
     else:
         score(args.srt, args.target, args.reference)
 

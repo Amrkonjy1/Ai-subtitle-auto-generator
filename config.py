@@ -54,7 +54,13 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 TRANSLATION_BATCH_SIZE = 30  # Segments per API call
 TRANSLATION_CONTEXT_WINDOW = 3  # Previous/next segments for context
 GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)  # quality/judge.py only
-TRANSLATION_MAX_ATTEMPTS = 4  # Per batch; only failed lines are re-sent
+TRANSLATION_MAX_ATTEMPTS = 4
+# "lines": one translation per Whisper segment (default, proven).
+# "sentences": translate whole sentences, then split them back over the cues
+# (experimental, see sentence_mode.py). Measure on your golden set first.
+TRANSLATION_MODE = os.getenv("TRANSLATION_MODE", "lines").strip().lower()
+if TRANSLATION_MODE not in ("lines", "sentences"):
+    TRANSLATION_MODE = "lines"  # Per batch; only failed lines are re-sent
 
 # --- Subtitle Styling (ASS format for FFmpeg) ---
 # FontName is chosen per target language and OS (see video_processor.font_for);

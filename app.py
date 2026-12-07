@@ -12,7 +12,7 @@ import os
 import gradio as gr
 
 from config import (
-    LOG_DIR, OUTPUT_DIR, SERVER_HOST, SERVER_PORT, SUPPORTED_LANGUAGES, check_environment,
+    TRANSLATION_MODE, LOG_DIR, OUTPUT_DIR, SERVER_HOST, SERVER_PORT, SUPPORTED_LANGUAGES, check_environment,
 )
 from pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
 
@@ -67,7 +67,7 @@ def parse_language_choice(choice: str) -> str:
     return choice
 
 
-def phase1_transcribe(video_file, source_language, target_language, vocabulary, progress=gr.Progress(track_tqdm=False)):
+def phase1_transcribe(video_file, source_language, target_language, vocabulary, sentence_mode, progress=gr.Progress(track_tqdm=False)):
     """
     Phase 1: Transcribe video and translate subtitles.
     Returns SRT content for review.
@@ -95,6 +95,7 @@ def phase1_transcribe(video_file, source_language, target_language, vocabulary, 
             source_lang=parse_language_choice(source_language) or None,
             progress_callback=progress_callback,
             vocabulary=vocabulary or "",
+            translation_mode="sentences" if sentence_mode else "lines",
         )
         
         detected_name = SUPPORTED_LANGUAGES.get(result.detected_lang, result.detected_lang)
@@ -318,6 +319,12 @@ def create_ui():
                         info="Helps spell and translate them the same way every time",
                         lines=2,
                     )
+
+                    sentence_mode = gr.Checkbox(
+                        value=TRANSLATION_MODE == "sentences",
+                        label="Translate whole sentences (experimental)",
+                        info="Better grammar for languages with different word order; lines may shift slightly within a sentence",
+                    )
                     
                     transcribe_btn = gr.Button(
                         "Generate Subtitles",
@@ -403,7 +410,7 @@ def create_ui():
         # Phase 1: Transcribe
         transcribe_btn.click(
             fn=phase1_transcribe,
-            inputs=[video_input, source_lang, target_lang, vocabulary],
+            inputs=[video_input, source_lang, target_lang, vocabulary, sentence_mode],
             outputs=[srt_editor, status_display, srt_path_state, burn_btn, review_table, source_srt_file, run_state],
         )
         
