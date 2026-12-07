@@ -241,15 +241,18 @@ def translate_in_sentences(
     cache: DiskCache,
     sleep: Callable[[float], None] = time.sleep,
     progress_callback=None,
+    budget: Callable[[float], int] | None = None,
+    on_error: Callable[[Exception], None] | None = None,
 ) -> dict[int, LineResult]:
     """Translate `segments` sentence by sentence. Returns segment index -> result."""
+    budget = budget or (lambda seconds: char_budget(seconds, target_lang))
     groups = group_into_sentences(segments)
     requests = {
         g + 1: GroupRequest(
             segment_indices=indices,
             texts=[segments[i].text for i in indices],
             seconds=[segments[i].end - segments[i].start for i in indices],
-            max_chars=[char_budget(segments[i].end - segments[i].start, target_lang) for i in indices],
+            max_chars=[budget(segments[i].end - segments[i].start) for i in indices],
         )
         for g, indices in enumerate(groups)
     }
@@ -294,6 +297,7 @@ def translate_in_sentences(
                 lambda pending: _generate(client, build_prompt(pending), GroupBatch, instruction),
                 lambda response, pending: accept_groups(response, pending, target_lang),
                 sleep=sleep,
+                on_error=on_error,
             )
             if len(results) == len(batch):
                 cache.set("translation", key, {

@@ -29,11 +29,12 @@ from google.genai import errors as genai_errors
 from pydantic import BaseModel, Field, ValidationError
 
 from .config import (
-    GEMINI_API_KEY, GEMINI_MODEL,
+    GEMINI_API_KEY, GEMINI_FALLBACK_MODELS, GEMINI_MODEL, PROOFREAD,
     TRANSLATION_BATCH_SIZE, TRANSLATION_CONTEXT_WINDOW,
     TRANSLATION_MAX_ATTEMPTS, TRANSLATION_MODE, SUPPORTED_LANGUAGES,
 )
 from .cache import DiskCache, default_cache, make_key
+from .gemini_models import ModelChain, describe_error
 from .languages import WHISPER_LANGUAGES, char_budget, script_matches
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,11 @@ class TranslationBrief(BaseModel):
 
 class TranslationError(RuntimeError):
     """Translation cannot continue (bad key, unknown model, nothing translated)."""
+
+
+# One chain per process: a model that ran out of quota stays skipped for the
+# next video too, instead of costing every run a round of failed requests.
+MODEL_CHAIN = ModelChain([GEMINI_MODEL, *GEMINI_FALLBACK_MODELS])
 
 
 @dataclass
@@ -264,13 +270,21 @@ def _backoff_seconds(attempt: int, rate_limited: bool) -> float:
     return base * (2 ** attempt) + random.uniform(0, 1)
 
 
-def _generate(client: Any, contents: str, schema: type[BaseModel], system_instruction: str | None) -> Any:
+def _generate(
+    client: Any,
+    contents: str,
+    schema: type[BaseModel],
+    system_instruction: str | None,
+    chain: ModelChain | None = None,
+) -> Any:
     config: dict[str, Any] = {"response_mime_type": "application/json", "response_schema": schema}
     if system_instruction:
         config["system_instruction"] = system_instruction
     # Temperature is left at the model default on purpose: Google recommends
     # 1.0 for Gemini 3 models and warns that lower values can cause looping.
-    response = client.models.generate_content(model=GEMINI_MODEL, contents=contents, config=config)
+    response = (chain or MODEL_CHAIN).call(
+        lambda model: client.models.generate_content(model=model, contents=contents, config=config)
+    )
     return _parse_response(response, schema)
 
 
@@ -280,6 +294,7 @@ def run_with_retries(
     accept: Callable[[Any, dict[int, T]], tuple[dict[int, R], dict[int, R]]],
     max_attempts: int = TRANSLATION_MAX_ATTEMPTS,
     sleep: Callable[[float], None] = time.sleep,
+    on_error: Callable[[Exception], None] | None = None,
 ) -> dict[int, R]:
     """
     The retry policy shared by line and sentence translation.
@@ -309,8 +324,10 @@ def run_with_retries(
             logger.warning("Unusable translation response (attempt %d): %s", attempt + 1, exc)
             continue
         except Exception as exc:
+            if on_error:
+                on_error(exc)
             if not _is_retryable(exc):
-                raise TranslationError(f"Gemini request failed: {exc}") from exc
+                raise TranslationError(describe_error(exc)) from exc
             if attempt == max_attempts - 1:
                 logger.warning("Translation request failed on final attempt: %s", exc)
                 break
@@ -345,6 +362,7 @@ def translate_lines(
     system_instruction: str | None = None,
     max_attempts: int = TRANSLATION_MAX_ATTEMPTS,
     sleep: Callable[[float], None] = time.sleep,
+    on_error: Callable[[Exception], None] | None = None,
 ) -> dict[int, LineResult]:
     """
     Translate `lines`, re-asking only the lines that fail validation.
@@ -373,7 +391,7 @@ def translate_lines(
             accepted[line_id] = LineResult(text, flags)
         return accepted, rejected
 
-    return run_with_retries(lines, request, accept, max_attempts, sleep)
+    return run_with_retries(lines, request, accept, max_attempts, sleep, on_error)
 
 
 def _sample_transcript(texts: list[str], max_chars: int = BRIEF_MAX_CHARS) -> str:
@@ -393,6 +411,8 @@ def build_brief(
     source_lang: str | None,
     target_lang: str,
     user_terms: str = "",
+    sleep: Callable[[float], None] = time.sleep,
+    max_attempts: int = 3,
 ) -> TranslationBrief | None:
     """
     One call over the whole transcript to fix tone and terminology up front.
@@ -411,11 +431,24 @@ Prepare a translation brief: summary, genre, the register to use in {target_name
     prompt += f"\nTRANSCRIPT:\n{_sample_transcript(texts)}"
 
     try:
-        return _generate(client, prompt, TranslationBrief, None)
+        # Retried like translation (the glossary is what keeps names
+        # consistent), but fewer times: translation can go on without it.
+        result = run_with_retries(
+            {0: None},
+            lambda _pending: _generate(client, prompt, TranslationBrief, None),
+            lambda brief, _pending: ({0: brief}, {}),
+            max_attempts=max_attempts,
+            sleep=sleep,
+        )
+        if 0 not in result:
+            logger.warning("Translation brief failed after %d attempts, continuing without it", max_attempts)
+        return result.get(0)
     except Exception as exc:
-        if isinstance(exc, genai_errors.ClientError) and exc.code in (401, 403, 404):
-            # Same key and model are used for translation: fail with the real reason.
-            raise TranslationError(f"Gemini request failed: {exc}") from exc
+        if isinstance(exc, TranslationError) and isinstance(exc.__cause__, genai_errors.ClientError):
+            exc = exc.__cause__
+        if isinstance(exc, genai_errors.ClientError) and exc.code in (400, 401, 403, 404):
+            # Same key and models are used for translation: fail with the real reason.
+            raise TranslationError(describe_error(exc, MODEL_CHAIN.models)) from exc
         logger.warning("Translation brief failed, continuing without it: %s", exc)
         return None
 
@@ -433,6 +466,8 @@ def translate_segments(
     use_brief: bool = True,
     cache: DiskCache | None = None,
     mode: str | None = None,
+    max_cue_chars: int | None = None,
+    proofread: bool | None = None,
 ) -> list:
     """
     Translate all segments using Gemini API in context-aware batches.
@@ -446,6 +481,9 @@ def translate_segments(
         sleep: Sleep function used for backoff (injected in tests).
         user_terms: Names and terms the user typed, used for the glossary.
         use_brief: Build a whole-video brief first (one extra call).
+        max_cue_chars: Most characters that fit on screen in one cue (two
+            lines of the video's line width); caps every line's budget.
+        proofread: Run the editor pass (proofreader.py); None uses PROOFREAD.
 
     Returns:
         The same segments with .text translated and .source_text set to the
@@ -482,16 +520,22 @@ def translate_segments(
         if cached is not None:
             brief = TranslationBrief.model_validate(cached)
         else:
-            brief = build_brief(client, texts, source_lang, target_lang, user_terms)
+            brief = build_brief(client, texts, source_lang, target_lang, user_terms, sleep=sleep)
             if brief:
                 cache.set("brief", brief_key, brief.model_dump())
     system_instruction = build_system_instruction(source_lang, target_lang, brief)
+    errors: list[Exception] = []
+
+    def budget(seconds: float) -> int:
+        chars = char_budget(seconds, target_lang)
+        return min(chars, max_cue_chars) if max_cue_chars else chars
 
     mode = mode or TRANSLATION_MODE
     if mode == "sentences":
         from .sentence_mode import translate_in_sentences
         translated = translate_in_sentences(
-            segments, client, target_lang, system_instruction, cache, sleep, progress_callback
+            segments, client, target_lang, system_instruction, cache, sleep, progress_callback,
+            budget=budget, on_error=errors.append,
         )
     else:
         batch_size = TRANSLATION_BATCH_SIZE
@@ -518,7 +562,7 @@ def translate_segments(
                 i + 1: LineRequest(
                     text=segments[i].text,
                     seconds=segments[i].end - segments[i].start,
-                    max_chars=char_budget(segments[i].end - segments[i].start, target_lang),
+                    max_chars=budget(segments[i].end - segments[i].start),
                 )
                 for i in range(start_idx, end_idx)
             }
@@ -540,7 +584,7 @@ def translate_segments(
             else:
                 results = translate_lines(
                     client, lines, build_prompt, target_lang,
-                    system_instruction=system_instruction, sleep=sleep,
+                    system_instruction=system_instruction, sleep=sleep, on_error=errors.append,
                 )
                 if len(results) == len(lines):  # only complete batches are worth replaying
                     cache.set("translation", batch_key, {k: {"text": v.text, "flags": v.flags} for k, v in results.items()})
@@ -548,9 +592,8 @@ def translate_segments(
                 translated[line_id - 1] = result
 
     if not translated:
-        raise TranslationError(
-            "No line could be translated. Gemini may be rate limiting this key; try again later."
-        )
+        reason = describe_error(errors[-1], MODEL_CHAIN.models) if errors else "Gemini returned no usable translation."
+        raise TranslationError(f"No line could be translated. {reason}")
 
     # Apply translations; flag (never placeholder) the lines that failed.
     # `failed` is counted before empty sentence parts are folded away.
@@ -570,8 +613,20 @@ def translate_segments(
         from .sentence_mode import absorb_empty_cues
         segments = absorb_empty_cues(segments)
 
+    edited = 0
+    if PROOFREAD if proofread is None else proofread:
+        from .proofreader import proofread_segments
+        edited = proofread_segments(
+            segments, client, source_lang, target_lang, system_instruction, cache, budget, sleep,
+            progress_callback=(
+                (lambda msg, p: progress_callback(msg, 0.9 + 0.1 * p)) if progress_callback else None
+            ),
+        )
+
     if progress_callback:
         message = f"Translation complete: {len(translated)}/{len(segments)} segments translated."
+        if edited:
+            message += f" Proofreading corrected {edited} line(s)."
         if failed:
             message += f" {failed} line(s) could not be translated and were kept in the source language."
         progress_callback(message, 1.0)

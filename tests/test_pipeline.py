@@ -35,7 +35,7 @@ def test_translation_keeps_original_text_and_writes_both_srts(monkeypatch, tmp_p
     _stub_stages(monkeypatch, tmp_path, detected="en")
     called = {}
 
-    def fake_translate(segments, source_lang, target_lang, progress_callback=None, user_terms="", mode=None):
+    def fake_translate(segments, source_lang, target_lang, progress_callback=None, user_terms="", mode=None, **kwargs):
         called["args"] = (source_lang, target_lang, user_terms)
         segments[0].text = "Hola mundo"
         segments[1].flags.append("untranslated")
@@ -100,3 +100,30 @@ def test_validate_srt_accepts_valid_text():
 def test_validate_srt_rejects_broken_edits_before_burning(text, message):
     with pytest.raises(ValueError, match=message):
         pipeline.validate_srt(text)
+
+
+def test_video_size_is_studied_first_and_drives_the_whole_layout(monkeypatch, tmp_path):
+    from auto_subtitler.transcriber import TranscriptSegment as Seg
+    long_line = "Picture golden deserts, giant pyramids, ancient secrets and many more wonders to see"
+    tokens = long_line.split()
+    words = [[t, i * 0.4, i * 0.4 + 0.35] for i, t in enumerate(tokens)]  # Whisper word timings
+    _stub_stages(monkeypatch, tmp_path, detected="en", segments=[Seg(0, 6, long_line, words=words)])
+    order = []
+    monkeypatch.setattr(pipeline, "get_video_size", lambda path: (order.append("size"), (720, 1280))[1])
+    original = pipeline.extract_and_chunk
+    monkeypatch.setattr(pipeline, "extract_and_chunk", lambda *a, **k: (order.append("audio"), original(*a, **k))[1])
+
+    result = pipeline.run_transcription_pipeline("video.mp4", target_lang="en")
+    assert order[:2] == ["size", "audio"]
+    assert result.layout.orientation == "vertical"
+    assert "720x1280 (vertical)" in result.layout.describe()
+    for line in result.srt_content.splitlines():
+        if line and not line[0].isdigit():
+            assert len(line) <= result.layout.max_chars_per_line
+
+
+def test_layout_survives_the_trip_to_phase_two():
+    from auto_subtitler.video_processor import SubtitleLayout, subtitle_layout
+    layout = subtitle_layout(720, 1280)
+    assert SubtitleLayout.from_dict(layout.to_dict()) == layout
+    assert SubtitleLayout.from_dict(None) is None

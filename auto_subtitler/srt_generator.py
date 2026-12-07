@@ -4,6 +4,7 @@ Converts transcript segments to standard SRT subtitle format.
 Handles line wrapping, timestamp formatting, and segment merging.
 """
 
+import re
 import unicodedata
 
 import pysrt
@@ -112,6 +113,51 @@ def _greedy_lines(units: list[tuple[str, bool]], width: int) -> list[str]:
     return lines
 
 
+# Where a two-line cue is best broken, as in broadcast subtitle guidelines:
+# after punctuation, or before a word that starts a clause; never after an
+# article, preposition or other word that belongs with the next one.
+_BREAK_AFTER = re.compile(r"[.!?…,;:،؛؟—–]['\"”’»)\]]*$")
+_CLAUSE_STARTERS = frozenset(
+    "and but or so because which that who when where while if then although though since until as".split()
+)
+_GLUE_WORDS = frozenset(
+    "a an the of to in on at by for from with into onto my your his her its our their this that these those "
+    "is are was were be not no very more most some any each every".split()
+)
+_WORD_CHARS = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _break_penalty(before: str, after: str) -> float:
+    if _BREAK_AFTER.search(before):
+        return 0.0
+    word_before = _WORD_CHARS.sub("", before).lower()
+    word_after = _WORD_CHARS.sub("", after).lower()
+    if word_before in _GLUE_WORDS:
+        return 0.6
+    if word_after in _CLAUSE_STARTERS:
+        return 0.1
+    if before[:1].isupper() and after[:1].isupper():
+        return 0.35  # probably inside a name: "Nile | River"
+    return 0.25
+
+
+def _best_two_lines(units: list[tuple[str, bool]], width: int) -> list[str] | None:
+    """The best place to break spaced text into two lines that both fit, or None."""
+    words = [u for u, _ in units]
+    best: tuple[float, int] | None = None
+    for i in range(1, len(words)):
+        first, second = " ".join(words[:i]), " ".join(words[i:])
+        w1, w2 = _text_width(first), _text_width(second)
+        if w1 > width or w2 > width:
+            continue
+        cost = abs(w1 - w2) / (w1 + w2) + _break_penalty(words[i - 1], words[i])
+        if best is None or cost < best[0]:
+            best = (cost, i)
+    if best is None:
+        return None
+    return [" ".join(words[:best[1]]), " ".join(words[best[1]:])]
+
+
 def wrap_text(text: str, max_chars_per_line: int = 42, max_lines: int = 2) -> str:
     """
     Wrap subtitle text to fit on screen without ever losing text.
@@ -130,6 +176,12 @@ def wrap_text(text: str, max_chars_per_line: int = 42, max_lines: int = 2) -> st
 
     units = _tokenize(text, split_wider_than=max_chars_per_line // 2)
     total = _text_width(text)
+
+    # Spaced text on two lines: choose the break a subtitler would choose.
+    if max_lines == 2 and all(space for _, space in units):
+        lines = _best_two_lines(units, max_chars_per_line)
+        if lines:
+            return "\n".join(lines)
 
     # Smallest width that fits the text in `max_lines` lines gives balanced
     # lines. Start at the theoretical minimum and widen until it fits. When
@@ -183,7 +235,13 @@ def merge_short_segments(segments: list, min_duration: float = 0.5, min_gap: flo
     return merged
 
 
-def generate_srt(segments: list, output_path: str = None, video_name: str = "output", merge: bool = True) -> str:
+def generate_srt(
+    segments: list,
+    output_path: str = None,
+    video_name: str = "output",
+    merge: bool = True,
+    max_chars_per_line: int = 42,
+) -> str:
     """
     Generate an SRT file from transcript segments.
     
@@ -193,6 +251,7 @@ def generate_srt(segments: list, output_path: str = None, video_name: str = "out
         video_name: Base name for auto-generated output path.
         merge: Merge very short segments first. Pass False when the caller has
             already merged, so cue numbers match the caller's list.
+        max_chars_per_line: Line width for this video (see video_processor.subtitle_layout).
         
     Returns:
         Path to the generated SRT file.
@@ -208,7 +267,7 @@ def generate_srt(segments: list, output_path: str = None, video_name: str = "out
     
     for i, seg in enumerate(segments):
         # Wrap text for readability
-        wrapped_text = wrap_text(seg.text.strip())
+        wrapped_text = wrap_text(seg.text.strip(), max_chars_per_line=max_chars_per_line)
         
         item = SubRipItem(
             index=i + 1,

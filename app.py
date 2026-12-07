@@ -15,6 +15,8 @@ from auto_subtitler.config import (
     TRANSLATION_MODE, LOG_DIR, OUTPUT_DIR, SERVER_HOST, SERVER_PORT, SUPPORTED_LANGUAGES, check_environment,
 )
 from auto_subtitler.pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
+from auto_subtitler.translator import TranslationError
+from auto_subtitler.video_processor import SubtitleLayout
 
 logger = logging.getLogger("auto_subtitler")
 
@@ -100,6 +102,7 @@ def phase1_transcribe(video_file, source_language, target_language, vocabulary, 
         
         detected_name = SUPPORTED_LANGUAGES.get(result.detected_lang, result.detected_lang)
         status_msg = f"Detected: **{detected_name}** → Target: **{SUPPORTED_LANGUAGES.get(target_code, target_code)}**"
+        status_msg += f"  \nVideo: {result.layout.describe()}"
         flagged = sum(1 for seg in result.segments if seg.flags)
         if result.untranslated:
             status_msg += f"  \n**{result.untranslated} line(s) could not be translated** and are still in the original language."
@@ -113,12 +116,16 @@ def phase1_transcribe(video_file, source_language, target_language, vocabulary, 
             gr.update(interactive=True, variant="primary"),  # Enable burn button
             result.review_rows(), # Side-by-side review table
             result.source_srt_path,  # Original-language SRT download
-            {"output_dir": result.output_dir, "language": result.target_lang},  # for phase 2
+            {"output_dir": result.output_dir, "language": result.target_lang, "layout": result.layout.to_dict()},  # for phase 2
         )
         
+    except TranslationError as e:
+        # Transcription worked; say so, and give the reason in words a user can act on.
+        logger.exception("Translation failed for %s", video_path)
+        raise gr.Error(f"{e} (details in logs/app.log)", title="Translation failed", duration=None)
     except Exception as e:
         logger.exception("Phase 1 failed for %s", video_path)
-        raise gr.Error(f"Transcription failed: {str(e)} (details in logs/app.log)")
+        raise gr.Error(f"{e} (details in logs/app.log)", title="Transcription failed", duration=None)
 
 
 def phase2_burn(video_file, srt_content, run_info, progress=gr.Progress(track_tqdm=False)):
@@ -144,6 +151,7 @@ def phase2_burn(video_file, srt_content, run_info, progress=gr.Progress(track_tq
             progress_callback=progress_callback,
             output_dir=run_info.get("output_dir"),
             language=run_info.get("language"),
+            layout=SubtitleLayout.from_dict(run_info.get("layout")),
         )
         
         return (
@@ -153,10 +161,10 @@ def phase2_burn(video_file, srt_content, run_info, progress=gr.Progress(track_tq
         )
         
     except ValueError as e:  # invalid SRT after editing
-        raise gr.Error(str(e))
+        raise gr.Error(str(e), title="Fix the subtitles first", duration=None)
     except Exception as e:
         logger.exception("Phase 2 failed for %s", video_path)
-        raise gr.Error(f"Subtitle burning failed: {str(e)} (details in logs/app.log)")
+        raise gr.Error(f"{e} (details in logs/app.log)", title="Burning subtitles failed", duration=None)
 
 
 # --- Custom CSS ---

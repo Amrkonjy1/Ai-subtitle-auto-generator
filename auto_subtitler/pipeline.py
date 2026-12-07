@@ -12,15 +12,17 @@ from dataclasses import dataclass
 
 import logging
 
-from .audio_extractor import extract_and_chunk, get_video_duration
+from .audio_extractor import extract_and_chunk, get_video_duration, get_video_size
 from .config import SUPPORTED_LANGUAGES
 from .jobs import cleanup_temp, new_job
 from .srt_generator import (
     generate_srt, merge_short_segments, parse_srt_text, seconds_to_srt_time, srt_to_text, text_to_srt_file,
 )
+from .segmenter import resegment
 from .transcriber import transcribe_audio
 from .translator import translate_segments, UNTRANSLATED_FLAG
-from .video_processor import burn_subtitles
+from .languages import is_rtl
+from .video_processor import DEFAULT_LAYOUT, SubtitleLayout, burn_subtitles, mark_rtl_lines, subtitle_layout
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ class TranscriptionResult:
     untranslated: int
     output_dir: str  # this run's folder; phase 2 writes the video next to the SRT
     target_lang: str
+    layout: SubtitleLayout = DEFAULT_LAYOUT  # line width and font size for this video
 
     def review_rows(self) -> list[list]:
         """One row per cue, numbered like the SRT, for the review table."""
@@ -74,10 +77,17 @@ def run_transcription_pipeline(
     job = new_job(video_path)
     video_name = job.video_name
     logger.info("Job %s: target=%s source=%s", job.id, target_lang, source_lang or "auto")
+    # Step 1: Study the video first. Its displayed size decides the font size,
+    # the line width and so how much text a cue can hold, and every later
+    # step (cue cutting, translation budgets, wrapping, burning) uses it.
+    _progress(progress_callback, "Step 1/5: Studying the video (size and orientation)...", 0.0)
+    layout = video_layout(video_path)
+    logger.info("Layout for %s: %s", video_name, layout.describe())
+    _progress(progress_callback, f"Step 1/5: Video is {layout.describe()}", 0.02)
 
     try:
-        # Step 1: Extract audio and split into chunks
-        _progress(progress_callback, "Step 1/4: Extracting audio from video...", 0.0)
+        # Step 2: Extract audio and split into chunks
+        _progress(progress_callback, "Step 2/5: Extracting audio from video...", 0.02)
         audio_chunks, duration = extract_and_chunk(
             video_path,
             progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p * 0.15),
@@ -85,7 +95,7 @@ def run_transcription_pipeline(
         )
 
         # Step 2: Transcribe with Groq Whisper API
-        _progress(progress_callback, "Step 2/4: Transcribing audio (Groq Whisper)...", 0.15)
+        _progress(progress_callback, "Step 3/5: Transcribing audio (Groq Whisper)...", 0.15)
         segments, detected_lang = transcribe_audio(
             audio_chunks,
             language=source_lang,
@@ -99,6 +109,12 @@ def run_transcription_pipeline(
     if not segments:
         raise RuntimeError("Transcription produced no segments. The audio may be silent or corrupted.")
 
+    # Cut cues at sentence and clause ends, sized for this video, before
+    # anything is translated: the translator then gets whole thoughts.
+    before = len(segments)
+    segments = resegment(segments, max_chars=layout.max_cue_chars)
+    logger.info("Re-segmented %d Whisper segments into %d cues", before, len(segments))
+
     for seg in segments:
         seg.source_text = seg.text
     
@@ -108,7 +124,7 @@ def run_transcription_pipeline(
     needs_translation = bool(target_lang) and target_lang != detected_lang
     
     if needs_translation:
-        _progress(progress_callback, f"Step 3/4: Translating {len(segments)} segments ({detected_lang} → {target_lang})...", 0.50)
+        _progress(progress_callback, f"Step 4/5: Translating {len(segments)} segments ({detected_lang} → {target_lang})...", 0.50)
         segments = copy.deepcopy(segments)
         segments = translate_segments(
             segments,
@@ -117,16 +133,18 @@ def run_transcription_pipeline(
             progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", 0.50 + p * 0.35),
             user_terms=vocabulary,
             mode=translation_mode,
+            max_cue_chars=layout.max_cue_chars,
         )
     else:
-        _progress(progress_callback, "Step 3/4: No translation needed (same language).", 0.85)
+        _progress(progress_callback, "Step 4/5: No translation needed (same language).", 0.85)
     
     # Step 4: Generate SRT files. Merge once here so the review table, the
     # translated SRT and the original-language SRT all share cue numbers.
-    _progress(progress_callback, "Step 4/4: Generating SRT file...", 0.85)
+    _progress(progress_callback, "Step 5/5: Generating SRT file...", 0.85)
     segments = merge_short_segments(segments)
     srt_path = generate_srt(
-        segments, output_path=os.path.join(job.output_dir, f"{video_name}.{target_lang}.srt"), merge=False
+        segments, output_path=os.path.join(job.output_dir, f"{video_name}.{target_lang}.srt"), merge=False,
+        max_chars_per_line=layout.max_chars_per_line,
     )
     srt_content = srt_to_text(srt_path)
 
@@ -136,7 +154,8 @@ def run_transcription_pipeline(
         for seg in originals:
             seg.text = seg.source_text
         source_srt_path = generate_srt(
-            originals, output_path=os.path.join(job.output_dir, f"{video_name}.{detected_lang}.srt"), merge=False
+            originals, output_path=os.path.join(job.output_dir, f"{video_name}.{detected_lang}.srt"), merge=False,
+            max_chars_per_line=layout.max_chars_per_line,
         )
     
     untranslated = sum(1 for seg in segments if UNTRANSLATED_FLAG in seg.flags)
@@ -165,7 +184,17 @@ def run_transcription_pipeline(
         untranslated=untranslated,
         output_dir=job.output_dir,
         target_lang=target_lang,
+        layout=layout,
     )
+
+
+def video_layout(video_path: str) -> SubtitleLayout:
+    """The subtitle layout for this video, or the 16:9 default if it cannot be probed."""
+    try:
+        return subtitle_layout(*get_video_size(video_path))
+    except RuntimeError as exc:
+        logger.warning("Could not read the video size (%s); using the 16:9 layout", exc)
+        return DEFAULT_LAYOUT
 
 
 def validate_srt(srt_content: str) -> int:
@@ -194,6 +223,7 @@ def run_burn_pipeline(
     progress_callback=None,
     output_dir: str | None = None,
     language: str | None = None,
+    layout: SubtitleLayout | None = None,
 ) -> tuple[str, str]:
     """
     Run the subtitle burning pipeline (Phase 2).
@@ -205,6 +235,8 @@ def run_burn_pipeline(
         progress_callback: Optional callback(message, progress_fraction).
         output_dir: The run folder from phase 1 (a new one is made if None).
         language: Subtitle language code, used to choose a font.
+        layout: The layout phase 1 measured, so the burn matches the wrapping
+            the subtitles were made for. Measured again if None.
         
     Returns:
         Tuple of (output_video_path, srt_file_path).
@@ -222,6 +254,13 @@ def run_burn_pipeline(
     srt_path = os.path.join(output_dir, f"{video_name}{suffix}.final.srt")
     text_to_srt_file(srt_content, srt_path)
 
+    # The renderer needs direction marks for Arabic/Hebrew punctuation; the
+    # SRT the user downloads stays exactly as they reviewed it.
+    burn_srt_path = srt_path
+    if is_rtl(language):
+        burn_srt_path = os.path.join(output_dir, f"{video_name}{suffix}.burn.srt")
+        text_to_srt_file(mark_rtl_lines(srt_content), burn_srt_path)
+
     try:
         duration = get_video_duration(video_path)
     except RuntimeError:
@@ -231,11 +270,12 @@ def run_burn_pipeline(
     _progress(progress_callback, "Burning subtitles into video...", 0.1)
     output_video = burn_subtitles(
         video_path,
-        srt_path,
+        burn_srt_path,
         output_path=os.path.join(output_dir, f"{video_name}_subtitled.mp4"),
         progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p),
         language=language,
         duration=duration,
+        layout=layout or video_layout(video_path),
     )
     
     _progress(progress_callback, "Video with subtitles is ready!", 1.0)

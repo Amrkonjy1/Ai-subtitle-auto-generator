@@ -208,3 +208,41 @@ def test_system_instruction_has_language_conventions():
     text = build_system_instruction("en", "ar", None)
     assert "Modern Standard Arabic" in text
     assert "max_chars" in text
+
+
+# --- model fallback and error messages ---------------------------------------
+
+def test_overloaded_primary_model_falls_back_without_losing_lines(monkeypatch):
+    from google.genai import errors as genai_errors
+    from auto_subtitler import translator
+    from auto_subtitler.gemini_models import ModelChain
+
+    monkeypatch.setattr(translator, "MODEL_CHAIN", ModelChain(["big", "lite"]))
+    overloaded = genai_errors.ServerError(503, {"error": {"code": 503, "message": "high demand"}})
+    client = FakeGemini([overloaded, echo_translation()])
+    models = []
+    original = client.generate_content
+
+    def record(model, contents, config=None):
+        models.append(model)
+        return original(model, contents, config)
+
+    client.generate_content = record
+    out = translate_segments(_segments(2), "en", "es", client=client, sleep=NO_SLEEP, use_brief=False)
+    assert [s.text for s in out] == ["T:1", "T:2"]
+    assert models == ["big", "lite"]
+
+
+def test_nothing_translated_says_why_in_plain_words():
+    from google.genai import errors as genai_errors
+    overloaded = genai_errors.ServerError(503, {"error": {"code": 503, "message": "high demand"}})
+    client = FakeGemini([overloaded] * 4)
+    with pytest.raises(TranslationError, match="overloaded"):
+        translate_segments(_segments(2), "en", "es", client=client, sleep=NO_SLEEP, use_brief=False)
+
+
+def test_line_budget_is_capped_by_the_video_width():
+    client = FakeGemini([echo_translation()])
+    long_cue = [TranscriptSegment(0, 6, "a fairly long line of speech here")]
+    translate_segments(long_cue, "en", "es", client=client, sleep=NO_SLEEP, use_brief=False, max_cue_chars=50)
+    assert lines_in_prompt(client.prompts[0])[0]["max_chars"] == 50

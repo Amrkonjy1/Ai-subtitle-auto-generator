@@ -53,6 +53,15 @@ CHUNK_DURATION_MINUTES = 10  # ~10 min chunks for safety
 # Gemini 2.5 models are only served to projects that already used them, so a
 # new user with a fresh key needs a current model. Override in .env.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Tried in order when GEMINI_MODEL is overloaded (503), out of quota (429) or
+# not served to this key (404). Comma separated; empty disables fallback.
+GEMINI_FALLBACK_MODELS = [
+    m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite").split(",") if m.strip()
+]
+# A second Gemini pass that checks every translated line against the source
+# and fixes grammar, spelling and mistranslations (see proofreader.py).
+PROOFREAD = os.getenv("PROOFREAD", "1").strip().lower() not in ("0", "false", "no", "off")
+PROOFREAD_BATCH_SIZE = 40
 TRANSLATION_BATCH_SIZE = 30  # Segments per API call
 TRANSLATION_CONTEXT_WINDOW = 3  # Previous/next segments for context
 GEMINI_JUDGE_MODEL = os.getenv("GEMINI_JUDGE_MODEL", GEMINI_MODEL)  # quality/judge.py only

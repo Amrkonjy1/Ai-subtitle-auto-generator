@@ -1,21 +1,61 @@
 @echo off
+setlocal EnableExtensions
 rem One-time setup on Windows: creates a private Python environment in .venv
 rem so the app's packages never conflict with other Python programs.
 cd /d "%~dp0"
 
-where py >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-    set PYTHON=py -3
-) else (
-    set PYTHON=python
-)
+rem Find a Python 3.10+ that can create virtual environments. The first
+rem "python" on PATH is not always usable: the "embeddable" ZIP build has no
+rem venv module, and the Microsoft Store alias only opens the Store. So every
+rem candidate is tested, in this order: the py launcher, python on PATH, the
+rem standard per-user and all-users installs, then Anaconda and Miniconda.
+set "PYTHON="
 
-%PYTHON% -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"
-if %ERRORLEVEL% NEQ 0 (
-    echo Python 3.10 or newer is required. Install it from https://www.python.org/downloads/
-    echo and tick "Add python.exe to PATH" during setup.
-    pause
-    exit /b 1
+where py >nul 2>nul
+if not errorlevel 1 call :try_python py -3
+if defined PYTHON goto :found
+
+call :try_python python
+if defined PYTHON goto :found
+
+for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
+    if not defined PYTHON call :try_python "%%~fD\python.exe"
+)
+if defined PYTHON goto :found
+for /d %%D in ("%ProgramFiles%\Python3*") do (
+    if not defined PYTHON call :try_python "%%~fD\python.exe"
+)
+if defined PYTHON goto :found
+
+for %%P in (
+    "%USERPROFILE%\anaconda3\python.exe"
+    "%USERPROFILE%\miniconda3\python.exe"
+    "%ProgramData%\anaconda3\python.exe"
+    "%ProgramData%\miniconda3\python.exe"
+    "%LOCALAPPDATA%\anaconda3\python.exe"
+    "%LOCALAPPDATA%\miniconda3\python.exe"
+) do (
+    if not defined PYTHON if exist %%P call :try_python %%P
+)
+if defined PYTHON goto :found
+
+echo.
+echo No usable Python was found. The app needs Python 3.10 or newer with the
+echo "venv" module. Note: the "embeddable" ZIP version of Python does not
+echo include it and cannot be used.
+echo Install Python from https://www.python.org/downloads/ and tick
+echo "Add python.exe to PATH" during setup, then run install.bat again.
+pause
+exit /b 1
+
+:found
+echo Using Python: %PYTHON%
+
+rem A .venv left half-made by an earlier failed run has no python.exe;
+rem remove it so it is created again instead of failing later.
+if exist .venv if not exist .venv\Scripts\python.exe (
+    echo Removing an incomplete .venv from an earlier attempt...
+    rmdir /s /q .venv
 )
 
 if not exist .venv (
@@ -53,3 +93,11 @@ echo.
 echo Setup failed. Please check the messages above.
 pause
 exit /b 1
+
+rem --- :try_python <command...> -------------------------------------------------
+rem Sets PYTHON to the command if it runs Python 3.10+ and has venv and ensurepip
+rem (venv needs ensurepip to put pip into the new environment).
+:try_python
+%* -c "import sys, venv, ensurepip; sys.exit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>nul
+if not errorlevel 1 set "PYTHON=%*"
+exit /b 0
