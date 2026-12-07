@@ -51,7 +51,7 @@ Reports are written to `quality_reports/<label>.json` and `.md`.
 |---|---|---|
 | `chrf_document` | Character n-gram F-score vs the reference, all text in order | higher |
 | `chrf_timed` | Same, but compared per 30 s window; drops if lines land under the wrong timestamps | higher |
-| `cps_violations` | Cues faster than 17 characters per second | lower |
+| `cps_violations` | Cues faster than the reading-speed limit (17 characters per second; 4 for Japanese, 9 for Chinese, 12 for Korean) | lower |
 | `line_width_violations` | Lines wider than 42 columns (CJK characters count 2) | lower |
 | `line_count_violations` | Cues with more than 2 lines | lower |
 | `wrong_script_lines` | Lines not written in the target script (likely untranslated); n/a for Latin-script targets | lower |

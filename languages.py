@@ -136,3 +136,28 @@ def script_matches(text: str, lang: str | None, min_share: float = 0.3) -> bool 
     ranges = _SCRIPT_RANGES[script]
     in_script = sum(1 for ch in letters if any(lo <= ord(ch) <= hi for lo, hi in ranges))
     return in_script / len(letters) >= min_share
+
+
+# --- Reading speed ------------------------------------------------------------
+#
+# Maximum characters per second a viewer can comfortably read. 17 cps is the
+# common adult-content limit for alphabetic scripts; CJK characters carry far
+# more information each, so their limits are much lower (Netflix timed-text
+# style guides use roughly 4 for Japanese, 9 for Chinese, 12 for Korean).
+_READING_SPEED_CPS: dict[str, float] = {"ja": 4.0, "zh": 9.0, "yue": 9.0, "ko": 12.0}
+DEFAULT_READING_SPEED_CPS = 17.0
+
+# Characters that fit in a two-line cue.
+_MAX_CUE_CHARS: dict[str, int] = {"ja": 32, "zh": 32, "yue": 32, "ko": 32}
+DEFAULT_MAX_CUE_CHARS = 84
+
+
+def reading_speed_limit(lang: str | None) -> float:
+    return _READING_SPEED_CPS.get(lang or "", DEFAULT_READING_SPEED_CPS)
+
+
+def char_budget(duration_seconds: float, lang: str | None) -> int:
+    """How many characters a cue of this length can hold in `lang`."""
+    cap = _MAX_CUE_CHARS.get(lang or "", DEFAULT_MAX_CUE_CHARS)
+    budget = int(max(duration_seconds, 0.0) * reading_speed_limit(lang))
+    return max(min(budget, cap), min(8, cap))

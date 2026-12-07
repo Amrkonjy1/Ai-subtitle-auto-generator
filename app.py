@@ -7,7 +7,7 @@ Two-phase workflow:
 
 import gradio as gr
 import os
-from pipeline import run_transcription_pipeline, run_burn_pipeline
+from pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
 from config import SUPPORTED_LANGUAGES, GEMINI_API_KEY, GROQ_API_KEY
 
 # --- State ---
@@ -15,14 +15,22 @@ current_video_path = None
 current_srt_path = None
 
 
+AUTO_DETECT = "Auto-detect"
+
+
 def get_language_choices():
     """Get formatted language choices for dropdown."""
     return sorted([f"{name} ({code})" for code, name in SUPPORTED_LANGUAGES.items()])
 
 
+def get_source_language_choices():
+    """Source dropdown: auto-detect first, then every language."""
+    return [AUTO_DETECT] + get_language_choices()
+
+
 def parse_language_choice(choice: str) -> str:
     """Extract language code from dropdown choice like 'English (en)'."""
-    if not choice:
+    if not choice or choice == AUTO_DETECT:
         return ""
     # Extract code from parentheses
     if "(" in choice and ")" in choice:
@@ -30,7 +38,7 @@ def parse_language_choice(choice: str) -> str:
     return choice
 
 
-def phase1_transcribe(video_file, target_language, progress=gr.Progress(track_tqdm=False)):
+def phase1_transcribe(video_file, source_language, target_language, vocabulary, progress=gr.Progress(track_tqdm=False)):
     """
     Phase 1: Transcribe video and translate subtitles.
     Returns SRT content for review.
@@ -58,20 +66,29 @@ def phase1_transcribe(video_file, target_language, progress=gr.Progress(track_tq
         progress(fraction, desc=message)
     
     try:
-        srt_content, detected_lang, srt_path = run_transcription_pipeline(
+        result = run_transcription_pipeline(
             video_path=video_path,
             target_lang=target_code,
-            progress_callback=progress_callback
+            source_lang=parse_language_choice(source_language) or None,
+            progress_callback=progress_callback,
+            vocabulary=vocabulary or "",
         )
         
-        detected_name = SUPPORTED_LANGUAGES.get(detected_lang, detected_lang)
+        detected_name = SUPPORTED_LANGUAGES.get(result.detected_lang, result.detected_lang)
         status_msg = f"Detected: **{detected_name}** → Target: **{SUPPORTED_LANGUAGES.get(target_code, target_code)}**"
+        flagged = sum(1 for seg in result.segments if seg.flags)
+        if result.untranslated:
+            status_msg += f"  \n**{result.untranslated} line(s) could not be translated** and are still in the original language."
+        if flagged:
+            status_msg += f"  \n{flagged} line(s) have warnings: check the Warnings column below."
         
         return (
-            srt_content,       # SRT text area
-            status_msg,        # Status message
-            srt_path,          # Hidden SRT path
+            result.srt_content,   # SRT text area
+            status_msg,           # Status message
+            result.srt_path,      # Hidden SRT path
             gr.update(interactive=True, variant="primary"),  # Enable burn button
+            result.review_rows(), # Side-by-side review table
+            result.source_srt_path,  # Original-language SRT download
         )
         
     except Exception as e:
@@ -240,12 +257,27 @@ def create_ui():
                     )
                 
                 with gr.Column(scale=1):
+                    source_lang = gr.Dropdown(
+                        choices=get_source_language_choices(),
+                        value=AUTO_DETECT,
+                        label="Spoken Language",
+                        info="Set it if the video starts with music or another language",
+                        filterable=True,
+                    )
+
                     target_lang = gr.Dropdown(
                         choices=get_language_choices(),
                         value="English (en)",
                         label="Target Subtitle Language",
                         info="The language you want the subtitles in",
                         filterable=True,
+                    )
+
+                    vocabulary = gr.Textbox(
+                        label="Names and terms (optional)",
+                        placeholder="e.g. Marco, Kubernetes, Al-Azhar",
+                        info="Helps spell and translate them the same way every time",
+                        lines=2,
                     )
                     
                     transcribe_btn = gr.Button(
@@ -269,6 +301,16 @@ def create_ui():
                 "*Review the generated SRT below. Edit any mistakes, then click 'Burn Subtitles' to embed them in the video.*",
             )
             
+            review_table = gr.Dataframe(
+                headers=REVIEW_HEADERS,
+                label="Review: original and subtitle side by side (fix lines in the SRT editor below)",
+                interactive=False,
+                wrap=True,
+                max_height=400,
+            )
+
+            source_srt_file = gr.File(label="Original-language SRT")
+
             srt_editor = gr.Textbox(
                 label="SRT Subtitle Content (editable)",
                 placeholder="Subtitles will appear here after transcription...",
@@ -321,8 +363,8 @@ def create_ui():
         # Phase 1: Transcribe
         transcribe_btn.click(
             fn=phase1_transcribe,
-            inputs=[video_input, target_lang],
-            outputs=[srt_editor, status_display, srt_path_state, burn_btn],
+            inputs=[video_input, source_lang, target_lang, vocabulary],
+            outputs=[srt_editor, status_display, srt_path_state, burn_btn, review_table, source_srt_file],
         )
         
         # Phase 2: Burn subtitles

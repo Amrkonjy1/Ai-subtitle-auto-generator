@@ -46,10 +46,9 @@ def _load_clip(clip_dir: str) -> dict | None:
     return meta
 
 
-def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int | None]:
+def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int]:
     """
     Run the app on one clip and return (srt path, untranslated line count).
-    The count is None in full mode, where only the SRT text comes back.
 
     Translation-only mode (default when the clip has source.srt) feeds the
     human transcript to the translator, so the score reflects translation
@@ -71,10 +70,10 @@ def _produce_subtitles(clip: dict, out_path: str, full: bool) -> tuple[str, int 
     video = os.path.join(clip["dir"], clip.get("video", "video.mp4"))
     if not os.path.isfile(video):
         raise FileNotFoundError(f"{clip['name']}: no source.srt and no video at {video}")
-    srt_text, _, _ = run_transcription_pipeline(video, clip["target_lang"], source_lang=clip.get("source_lang"))
+    result = run_transcription_pipeline(video, clip["target_lang"], source_lang=clip.get("source_lang"))
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write(srt_text)
-    return out_path, None
+        f.write(result.srt_content)
+    return out_path, result.untranslated
 
 
 def run(golden_dir: str, label: str, full: bool, use_judge: bool, compare: str | None) -> dict:

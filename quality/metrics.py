@@ -26,12 +26,12 @@ from dataclasses import dataclass, field, asdict
 import pysrt
 from sacrebleu.metrics import CHRF
 
-from languages import script_matches
+from languages import reading_speed_limit, script_matches
 from srt_generator import _text_width
 
-# Common professional limits (Netflix-style timed text guidelines use
-# 17 cps for adult content and 42 characters per line for Latin scripts).
-MAX_CPS = 17.0
+# Common professional limits: reading speed per language comes from
+# languages.reading_speed_limit (17 cps for alphabetic scripts), and
+# 42 columns per line, where CJK characters count as two columns.
 MAX_LINE_WIDTH = 42
 MAX_LINES = 2
 TIMED_WINDOW_SECONDS = 30.0
@@ -134,10 +134,11 @@ def evaluate(
     script_checkable = False
     speeds = []
 
+    max_cps = reading_speed_limit(target_lang)
     for cue in hypothesis:
         cps = reading_speed(cue)
         speeds.append(cps)
-        if cps > MAX_CPS:
+        if cps > max_cps:
             cps_bad += 1
             note("cps", cue, f"{cps:.1f} cps")
 

@@ -4,7 +4,7 @@ import shutil
 
 import translator
 from quality import evaluate as evaluate_mod
-from tests.fakes import FakeGemini, gemini_response, ids_in_prompt
+from tests.fakes import FakeGemini, brief_response, gemini_response, ids_in_prompt
 
 GOLDEN = os.path.join(os.path.dirname(__file__), "..", "golden")
 
@@ -18,7 +18,7 @@ def test_run_translates_source_and_writes_a_comparable_report(tmp_path, monkeypa
     def perfect(prompt):
         return gemini_response([(i, ref_lines[i - 1]) for i in ids_in_prompt(prompt)])
 
-    monkeypatch.setattr(translator.genai, "Client", lambda api_key: FakeGemini([perfect, perfect]))
+    monkeypatch.setattr(translator.genai, "Client", lambda api_key: FakeGemini([brief_response(), perfect]))
     monkeypatch.chdir(tmp_path)
 
     first = evaluate_mod.run(str(golden), "baseline", full=False, use_judge=False, compare=None)

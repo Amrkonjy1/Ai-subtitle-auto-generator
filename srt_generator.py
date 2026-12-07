@@ -171,6 +171,8 @@ def merge_short_segments(segments: list, min_duration: float = 0.5, min_gap: flo
         if prev_duration < min_duration and gap < min_gap:
             prev.end = seg.end
             prev.text = prev.text.rstrip() + " " + seg.text.lstrip()
+            if getattr(prev, "source_text", "") or getattr(seg, "source_text", ""):
+                prev.source_text = (prev.source_text.rstrip() + " " + seg.source_text.lstrip()).strip()
             # Keep review warnings from both halves (e.g. "untranslated").
             for flag in getattr(seg, "flags", []):
                 if flag not in prev.flags:
@@ -181,7 +183,7 @@ def merge_short_segments(segments: list, min_duration: float = 0.5, min_gap: flo
     return merged
 
 
-def generate_srt(segments: list, output_path: str = None, video_name: str = "output") -> str:
+def generate_srt(segments: list, output_path: str = None, video_name: str = "output", merge: bool = True) -> str:
     """
     Generate an SRT file from transcript segments.
     
@@ -189,6 +191,8 @@ def generate_srt(segments: list, output_path: str = None, video_name: str = "out
         segments: List of transcript segments with .start, .end, .text attributes.
         output_path: Optional output file path. Auto-generated if None.
         video_name: Base name for auto-generated output path.
+        merge: Merge very short segments first. Pass False when the caller has
+            already merged, so cue numbers match the caller's list.
         
     Returns:
         Path to the generated SRT file.
@@ -196,8 +200,8 @@ def generate_srt(segments: list, output_path: str = None, video_name: str = "out
     if output_path is None:
         output_path = os.path.join(OUTPUT_DIR, f"{video_name}.srt")
     
-    # Merge very short segments
-    segments = merge_short_segments(segments)
+    if merge:
+        segments = merge_short_segments(segments)
     
     # Create SRT file
     srt_file = SubRipFile()
