@@ -4,7 +4,6 @@ A fake (rather than a mock with call assertions) keeps the tests about
 behaviour: given these API responses, what ends up in the subtitles?
 """
 import json
-import re
 from types import SimpleNamespace
 
 from google.genai import errors as genai_errors
@@ -20,10 +19,22 @@ def gemini_error(code):
     return genai_errors.ClientError(code, {"error": {"code": code, "message": f"HTTP {code}"}})
 
 
+def lines_in_prompt(prompt):
+    """The JSON line objects the prompt asked to translate."""
+    section = prompt.split("LINES TO TRANSLATE:", 1)[1]
+    return [json.loads(row) for row in section.splitlines() if row.startswith("{")]
+
+
 def ids_in_prompt(prompt):
-    """The line ids the prompt asked to translate (after the LINES header)."""
-    section = prompt.split("LINES TO TRANSLATE", 1)[1]
-    return [int(m) for m in re.findall(r"^(\d+): ", section, flags=re.MULTILINE)]
+    return [line["id"] for line in lines_in_prompt(prompt)]
+
+
+def brief_response(glossary=(("Marco", "ماركو"),)):
+    payload = {
+        "summary": "A cooking video.", "genre": "tutorial", "tone": "friendly, informal",
+        "speakers": "one host", "glossary": [{"source": s, "target": t} for s, t in glossary],
+    }
+    return SimpleNamespace(parsed=None, text=json.dumps(payload, ensure_ascii=False))
 
 
 class FakeGemini:
@@ -33,10 +44,12 @@ class FakeGemini:
     def __init__(self, script):
         self.script = list(script)
         self.prompts = []
+        self.configs = []
         self.models = self
 
     def generate_content(self, model, contents, config=None):
         self.prompts.append(contents)
+        self.configs.append(config or {})
         if not self.script:
             raise AssertionError("FakeGemini called more times than scripted")
         item = self.script.pop(0)
@@ -48,7 +61,8 @@ class FakeGemini:
 
 
 def echo_translation(prefix="T:"):
-    """Translate every requested id as prefix + id."""
+    """Translate every requested id as prefix + id (Latin script, so use a
+    Latin-script target language such as "es" in tests)."""
     def respond(prompt):
         return gemini_response([(i, f"{prefix}{i}") for i in ids_in_prompt(prompt)])
     return respond

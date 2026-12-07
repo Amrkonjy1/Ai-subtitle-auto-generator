@@ -4,6 +4,7 @@ Uses Groq Whisper API for cloud-based speech-to-text with timestamps.
 Handles chunked audio files and merges results with offset correction.
 """
 
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,6 +12,8 @@ from groq import Groq
 from config import GROQ_API_KEY, WHISPER_MODEL
 from audio_extractor import AudioChunk
 from languages import normalize_language
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -22,9 +25,25 @@ class TranscriptSegment:
     # Machine-readable problems found while processing this line, e.g.
     # "untranslated". Shown to the reviewer; never written into the subtitle.
     flags: list[str] = field(default_factory=list)
+    # Original-language text, kept after translation for side-by-side review.
+    source_text: str = ""
 
     def __repr__(self):
         return f"[{self.start:.2f}s -> {self.end:.2f}s] {self.text}"
+
+
+# Whisper's own decoding thresholds (openai/whisper transcribe.py defaults).
+# A segment that is probably silence AND was decoded with low confidence is
+# almost always a hallucination ("Thanks for watching!" over music).
+NO_SPEECH_THRESHOLD = 0.6
+LOGPROB_THRESHOLD = -1.0
+# Highly repetitive text compresses very well; Whisper treats > 2.4 as a
+# decoding failure (the classic repeated-phrase loop).
+COMPRESSION_RATIO_THRESHOLD = 2.4
+LOW_CONFIDENCE_FLAG = "unclear audio"
+
+# Groq's `prompt` is limited to 224 tokens; stay well under it in characters.
+MAX_VOCABULARY_PROMPT_CHARS = 600
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -34,11 +53,32 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def vocabulary_prompt(terms: str) -> str | None:
+    """
+    Turn user-supplied names and terms into a Whisper prompt.
+
+    Whisper conditions on the prompt as if it were preceding speech, so a
+    comma-separated list of names makes it far more likely to spell them
+    right. Truncated to stay under Groq's 224-token limit.
+    """
+    items = [t.strip() for t in terms.replace("\n", ",").split(",") if t.strip()]
+    if not items:
+        return None
+    prompt = ""
+    for item in items:
+        candidate = f"{prompt}, {item}" if prompt else item
+        if len(candidate) > MAX_VOCABULARY_PROMPT_CHARS:
+            break
+        prompt = candidate
+    return prompt or None
+
+
 def transcribe_chunk(
     audio_path: str,
     client: Groq,
     language: str = None,
-    time_offset: float = 0.0
+    time_offset: float = 0.0,
+    prompt: str | None = None,
 ) -> tuple[list[TranscriptSegment], str]:
     """
     Transcribe a single audio chunk using Groq Whisper API.
@@ -63,6 +103,8 @@ def transcribe_chunk(
         # If language is specified, skip auto-detection for better accuracy
         if language:
             kwargs["language"] = language
+        if prompt:
+            kwargs["prompt"] = prompt
         
         transcription = client.audio.transcriptions.create(**kwargs)
     
@@ -85,10 +127,25 @@ def parse_transcription(transcription: Any, time_offset: float = 0.0) -> tuple[l
         text = (_field(seg, "text") or "").strip()
         if not text:
             continue
+
+        no_speech = _field(seg, "no_speech_prob")
+        logprob = _field(seg, "avg_logprob")
+        compression = _field(seg, "compression_ratio")
+        if (no_speech is not None and logprob is not None
+                and no_speech > NO_SPEECH_THRESHOLD and logprob < LOGPROB_THRESHOLD):
+            logger.info("Dropped likely hallucination at %.1fs: %r", float(_field(seg, "start", 0.0)) + time_offset, text)
+            continue
+
+        flags = []
+        if (logprob is not None and logprob < LOGPROB_THRESHOLD) or (
+                compression is not None and compression > COMPRESSION_RATIO_THRESHOLD):
+            flags.append(LOW_CONFIDENCE_FLAG)
+
         segments.append(TranscriptSegment(
             start=float(_field(seg, "start", 0.0)) + time_offset,
             end=float(_field(seg, "end", 0.0)) + time_offset,
             text=text,
+            flags=flags,
         ))
 
     if not segments:
@@ -109,6 +166,7 @@ def transcribe_audio(
     language: str = None,
     progress_callback=None,
     client: Groq | None = None,
+    vocabulary: str = "",
 ) -> tuple[list[TranscriptSegment], str]:
     """
     Transcribe multiple audio chunks and merge results.
@@ -118,12 +176,14 @@ def transcribe_audio(
         language: Optional ISO-639-1 code. If None, auto-detects from first chunk.
         progress_callback: Optional callback(message, progress_fraction) for UI updates.
         client: Optional Groq client (injected in tests).
+        vocabulary: Names and terms (comma or newline separated) to bias spelling.
         
     Returns:
         Tuple of (merged segments, detected ISO-639-1 code or "unknown").
     """
     client = client or Groq(api_key=GROQ_API_KEY)
     language = normalize_language(language)
+    prompt = vocabulary_prompt(vocabulary)
     
     all_segments = []
     detected_language = None
@@ -142,7 +202,7 @@ def transcribe_audio(
         
         try:
             segments, lang = transcribe_chunk(
-                chunk.path, client, chunk_lang, chunk.start
+                chunk.path, client, chunk_lang, chunk.start, prompt
             )
             
             # Store detected language from first chunk
