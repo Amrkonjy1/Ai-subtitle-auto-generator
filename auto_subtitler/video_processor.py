@@ -7,7 +7,7 @@ import os
 import platform
 import subprocess
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from .config import FFMPEG_PATH, FONTS_DIR, SUBTITLE_FONT_OVERRIDE, SUBTITLE_STYLE, OUTPUT_DIR
 from .languages import LANGUAGE_SCRIPT
 
@@ -76,11 +76,37 @@ class SubtitleLayout:
     font_size: float   # in PlayResY units, for force_style
     outline: float
     shadow: float
+    width: int | None = None    # displayed video size this layout was made for
+    height: int | None = None
+    max_lines: int = 2
 
     @property
     def max_cue_chars(self) -> int:
         """Two lines: the most a cue can hold."""
-        return 2 * self.max_chars_per_line
+        return self.max_lines * self.max_chars_per_line
+
+    @property
+    def orientation(self) -> str:
+        if not self.width or not self.height:
+            return "unknown"
+        if self.width < self.height * 0.9:
+            return "vertical"
+        return "square" if self.width < self.height * 1.1 else "horizontal"
+
+    def describe(self) -> str:
+        """For the status line and the log."""
+        size = f"{self.width}x{self.height} ({self.orientation})" if self.width else "size unknown, 16:9 assumed"
+        return f"{size}: up to {self.max_lines} lines of {self.max_chars_per_line} characters, font size {self.font_size:g}"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> "SubtitleLayout | None":
+        try:
+            return cls(**data) if data else None
+        except TypeError:
+            return None
 
 
 DEFAULT_LAYOUT = SubtitleLayout(MAX_LINE_CHARS, BASE_FONT_SIZE, 2.0, 1.0)
@@ -100,7 +126,7 @@ def subtitle_layout(width: int | None, height: int | None) -> SubtitleLayout:
     scale = font_size / BASE_FONT_SIZE
     outline = round(float(SUBTITLE_STYLE.get("Outline", 2)) * scale, 1)
     shadow = round(float(SUBTITLE_STYLE.get("Shadow", 1)) * scale, 1)
-    return SubtitleLayout(chars, font_size, max(outline, 0.5), shadow)
+    return SubtitleLayout(chars, font_size, max(outline, 0.5), shadow, width, height)
 
 
 def _build_style_string(language: str | None = None, layout: SubtitleLayout | None = None) -> str:

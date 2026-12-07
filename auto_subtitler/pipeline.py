@@ -76,12 +76,17 @@ def run_transcription_pipeline(
     job = new_job(video_path)
     video_name = job.video_name
     logger.info("Job %s: target=%s source=%s", job.id, target_lang, source_lang or "auto")
+    # Step 1: Study the video first. Its displayed size decides the font size,
+    # the line width and so how much text a cue can hold, and every later
+    # step (cue cutting, translation budgets, wrapping, burning) uses it.
+    _progress(progress_callback, "Step 1/5: Studying the video (size and orientation)...", 0.0)
     layout = video_layout(video_path)
-    logger.info("Layout: %d characters per line, font size %s", layout.max_chars_per_line, layout.font_size)
+    logger.info("Layout for %s: %s", video_name, layout.describe())
+    _progress(progress_callback, f"Step 1/5: Video is {layout.describe()}", 0.02)
 
     try:
-        # Step 1: Extract audio and split into chunks
-        _progress(progress_callback, "Step 1/4: Extracting audio from video...", 0.0)
+        # Step 2: Extract audio and split into chunks
+        _progress(progress_callback, "Step 2/5: Extracting audio from video...", 0.02)
         audio_chunks, duration = extract_and_chunk(
             video_path,
             progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p * 0.15),
@@ -89,7 +94,7 @@ def run_transcription_pipeline(
         )
 
         # Step 2: Transcribe with Groq Whisper API
-        _progress(progress_callback, "Step 2/4: Transcribing audio (Groq Whisper)...", 0.15)
+        _progress(progress_callback, "Step 3/5: Transcribing audio (Groq Whisper)...", 0.15)
         segments, detected_lang = transcribe_audio(
             audio_chunks,
             language=source_lang,
@@ -118,7 +123,7 @@ def run_transcription_pipeline(
     needs_translation = bool(target_lang) and target_lang != detected_lang
     
     if needs_translation:
-        _progress(progress_callback, f"Step 3/4: Translating {len(segments)} segments ({detected_lang} → {target_lang})...", 0.50)
+        _progress(progress_callback, f"Step 4/5: Translating {len(segments)} segments ({detected_lang} → {target_lang})...", 0.50)
         segments = copy.deepcopy(segments)
         segments = translate_segments(
             segments,
@@ -130,11 +135,11 @@ def run_transcription_pipeline(
             max_cue_chars=layout.max_cue_chars,
         )
     else:
-        _progress(progress_callback, "Step 3/4: No translation needed (same language).", 0.85)
+        _progress(progress_callback, "Step 4/5: No translation needed (same language).", 0.85)
     
     # Step 4: Generate SRT files. Merge once here so the review table, the
     # translated SRT and the original-language SRT all share cue numbers.
-    _progress(progress_callback, "Step 4/4: Generating SRT file...", 0.85)
+    _progress(progress_callback, "Step 5/5: Generating SRT file...", 0.85)
     segments = merge_short_segments(segments)
     srt_path = generate_srt(
         segments, output_path=os.path.join(job.output_dir, f"{video_name}.{target_lang}.srt"), merge=False,
@@ -217,6 +222,7 @@ def run_burn_pipeline(
     progress_callback=None,
     output_dir: str | None = None,
     language: str | None = None,
+    layout: SubtitleLayout | None = None,
 ) -> tuple[str, str]:
     """
     Run the subtitle burning pipeline (Phase 2).
@@ -228,6 +234,8 @@ def run_burn_pipeline(
         progress_callback: Optional callback(message, progress_fraction).
         output_dir: The run folder from phase 1 (a new one is made if None).
         language: Subtitle language code, used to choose a font.
+        layout: The layout phase 1 measured, so the burn matches the wrapping
+            the subtitles were made for. Measured again if None.
         
     Returns:
         Tuple of (output_video_path, srt_file_path).
@@ -259,7 +267,7 @@ def run_burn_pipeline(
         progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", p),
         language=language,
         duration=duration,
-        layout=video_layout(video_path),
+        layout=layout or video_layout(video_path),
     )
     
     _progress(progress_callback, "Video with subtitles is ready!", 1.0)

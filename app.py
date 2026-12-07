@@ -16,6 +16,7 @@ from auto_subtitler.config import (
 )
 from auto_subtitler.pipeline import REVIEW_HEADERS, run_transcription_pipeline, run_burn_pipeline
 from auto_subtitler.translator import TranslationError
+from auto_subtitler.video_processor import SubtitleLayout
 
 logger = logging.getLogger("auto_subtitler")
 
@@ -101,6 +102,7 @@ def phase1_transcribe(video_file, source_language, target_language, vocabulary, 
         
         detected_name = SUPPORTED_LANGUAGES.get(result.detected_lang, result.detected_lang)
         status_msg = f"Detected: **{detected_name}** → Target: **{SUPPORTED_LANGUAGES.get(target_code, target_code)}**"
+        status_msg += f"  \nVideo: {result.layout.describe()}"
         flagged = sum(1 for seg in result.segments if seg.flags)
         if result.untranslated:
             status_msg += f"  \n**{result.untranslated} line(s) could not be translated** and are still in the original language."
@@ -114,7 +116,7 @@ def phase1_transcribe(video_file, source_language, target_language, vocabulary, 
             gr.update(interactive=True, variant="primary"),  # Enable burn button
             result.review_rows(), # Side-by-side review table
             result.source_srt_path,  # Original-language SRT download
-            {"output_dir": result.output_dir, "language": result.target_lang},  # for phase 2
+            {"output_dir": result.output_dir, "language": result.target_lang, "layout": result.layout.to_dict()},  # for phase 2
         )
         
     except TranslationError as e:
@@ -149,6 +151,7 @@ def phase2_burn(video_file, srt_content, run_info, progress=gr.Progress(track_tq
             progress_callback=progress_callback,
             output_dir=run_info.get("output_dir"),
             language=run_info.get("language"),
+            layout=SubtitleLayout.from_dict(run_info.get("layout")),
         )
         
         return (

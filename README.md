@@ -122,6 +122,7 @@ flowchart LR
 
 **Phase 1: transcribe and translate**
 
+0. **Video study** (`audio_extractor.get_video_size`, `video_processor.subtitle_layout`): the first step reads the displayed width and height (rotation included) and fixes the font size, line width and cue size that every later step uses; the page shows it, e.g. "720x1280 (vertical): up to 2 lines of 31 characters".
 1. **Audio extraction** (`audio_extractor.py`): FFmpeg extracts mono audio and splits it into chunks under Groq's upload limit. Each chunk carries its start offset.
 2. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper with word and segment timestamps. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. Whisper's word list loses punctuation, so it is aligned back onto the punctuated text. The language is detected if you did not pick one.
 3. **Re-segmentation** (`segmenter.py`): cues are rebuilt from the timed words: they end at sentence ends, stay within two lines at this video's line width and 7 seconds, are split at the best clause boundary when needed, and get a minimum duration and a short linger after the last word.
