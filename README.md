@@ -107,7 +107,8 @@ slow, irreversible render.
 
 ```mermaid
 flowchart LR
-    V[Video] --> A[Extract and chunk audio<br/>FFmpeg]
+    V[Video] --> L[Study size and<br/>orientation]
+    L --> A[Extract and chunk audio<br/>FFmpeg]
     A --> T[Transcribe<br/>Groq Whisper]
     T --> SEG[Re-cut cues at<br/>sentence ends]
     SEG --> B[Translation brief<br/>glossary + tone]
@@ -122,18 +123,18 @@ flowchart LR
 
 **Phase 1: transcribe and translate**
 
-0. **Video study** (`audio_extractor.get_video_size`, `video_processor.subtitle_layout`): the first step reads the displayed width and height (rotation included) and fixes the font size, line width and cue size that every later step uses; the page shows it, e.g. "720x1280 (vertical): up to 2 lines of 31 characters".
-1. **Audio extraction** (`audio_extractor.py`): FFmpeg extracts mono audio and splits it into chunks under Groq's upload limit. Each chunk carries its start offset.
-2. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper with word and segment timestamps. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. Whisper's word list loses punctuation, so it is aligned back onto the punctuated text. The language is detected if you did not pick one.
-3. **Re-segmentation** (`segmenter.py`): cues are rebuilt from the timed words: they end at sentence ends, stay within two lines at this video's line width and 7 seconds, are split at the best clause boundary when needed, and get a minimum duration and a short linger after the last word.
-4. **Translation** (`translator.py`): a brief call reads the transcript and returns a summary, tone and glossary. Lines are then sent in batches of 30 with neighbouring context, their on-screen duration and a character budget. Responses use a structured (Pydantic) schema and are validated line by line; only failing lines are re-sent, with exponential backoff on rate limits. Requests go to the next model in the fallback chain when one is unavailable (`gemini_models.py`).
-5. **Proofreading** (`proofreader.py`): an editor pass compares every line with its source and returns only corrections, each checked before it is applied.
-6. **SRT generation** (`srt_generator.py`): short segments are merged, text is wrapped at the most natural break for this video's line width, and both the translated and original-language SRT files are written.
+1. **Video study** (`audio_extractor.get_video_size`, `video_processor.subtitle_layout`): the first step reads the displayed width and height (rotation included) and fixes the font size, line width and cue size that every later step uses; the page shows it, e.g. "720x1280 (vertical): up to 2 lines of 31 characters".
+2. **Audio extraction** (`audio_extractor.py`): FFmpeg extracts mono audio and splits it into chunks under Groq's upload limit. Each chunk carries its start offset.
+3. **Transcription** (`transcriber.py`): each chunk goes to Groq Whisper with word and segment timestamps. Timestamps are shifted by the chunk offset, segments duplicated across chunk boundaries are merged, and likely hallucinations are dropped. Whisper's word list loses punctuation, so it is aligned back onto the punctuated text. The language is detected if you did not pick one.
+4. **Re-segmentation** (`segmenter.py`): cues are rebuilt from the timed words: they end at sentence ends, stay within two lines at this video's line width and 7 seconds, are split at the best clause boundary when needed, and get a minimum duration and a short linger after the last word.
+5. **Translation** (`translator.py`): a brief call reads the transcript and returns a summary, tone and glossary. Lines are then sent in batches of 30 with neighbouring context, their on-screen duration and a character budget. Responses use a structured (Pydantic) schema and are validated line by line; only failing lines are re-sent, with exponential backoff on rate limits. Requests go to the next model in the fallback chain when one is unavailable (`gemini_models.py`).
+6. **Proofreading** (`proofreader.py`): an editor pass compares every line with its source and returns only corrections, each checked before it is applied.
+7. **SRT generation** (`srt_generator.py`): short segments are merged, text is wrapped at the most natural break for this video's line width, and both the translated and original-language SRT files are written.
 
 **Phase 2: review and render**
 
-7. **Review** (`app.py`): the UI shows an editable table and the raw SRT. Edited SRT is validated before rendering.
-8. **Burn** (`video_processor.py`): FFmpeg's `subtitles` filter renders the SRT into the video with a font suited to the target script, at a size computed from the video's width and height.
+8. **Review** (`app.py`): the UI shows an editable table and the raw SRT. Edited SRT is validated before rendering.
+9. **Burn** (`video_processor.py`): FFmpeg's `subtitles` filter renders the SRT into the video with a font suited to the target script, at a size computed from the video's width and height.
 
 `pipeline.py` orchestrates both phases. Each run gets its own folder under
 `output/` (`jobs.py`), and API results are cached in `.cache/` (`cache.py`).
@@ -219,10 +220,11 @@ python -m pytest
 ```
 
 The suite uses fake Groq and Gemini clients, so it needs no API keys or
-network access. It covers chunk offsets, transcript parsing and
-hallucination filtering, translation retries and validation, sentence mode,
-line wrapping for CJK and Thai, SRT validation, the resume cache and the
-quality metrics. CI runs it on Ubuntu and Windows for every push and pull
+network access. It covers chunk offsets, transcript parsing, word alignment
+and hallucination filtering, sentence-aware re-segmentation, layout per video
+size, translation retries and validation, the model fallback chain,
+proofreading, sentence mode, line wrapping for CJK and Thai, SRT validation,
+the resume cache and the quality metrics. CI runs it on Ubuntu and Windows for every push and pull
 request.
 
 ## Troubleshooting

@@ -56,10 +56,6 @@ def load_srt(path: str) -> list[Cue]:
     return cues_from_srt(pysrt.open(path, encoding="utf-8"))
 
 
-def parse_srt(text: str) -> list[Cue]:
-    return cues_from_srt(pysrt.from_string(text))
-
-
 def cues_from_srt(items) -> list[Cue]:
     return [
         Cue(item.start.ordinal / 1000.0, item.end.ordinal / 1000.0, item.text)
