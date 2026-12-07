@@ -127,6 +127,14 @@ translation** with each line's on-screen time and character budget, and
 the source). Lines that still fail are flagged in the review table, never
 replaced by placeholder text.
 
+**Sentence mode (experimental, off by default).** Whisper cuts lines where
+the speaker pauses, often mid-sentence, and languages with a different word
+order (Arabic, Japanese, Turkish, German...) cannot be cut at the same point.
+Tick *Translate whole sentences* in the UI, or set `TRANSLATION_MODE=sentences`
+in `.env`, to translate each sentence as one unit and split it back over the
+original timings. Compare both modes on your golden set before switching:
+`python -m quality.evaluate run golden --label sentences --mode sentences --compare quality_reports/baseline.json`.
+
 To measure a change instead of guessing, build a small golden set and run:
 
 ```bash
@@ -158,6 +166,7 @@ Tests use fake Groq and Gemini clients, so they need no API keys or network.
 - `audio_extractor.py`: FFmpeg audio extraction and chunking (each chunk keeps its real start time).
 - `transcriber.py`: Groq Whisper client, hallucination filter, vocabulary prompt.
 - `translator.py`: brief, batched translation, per-line validation and retries.
+- `sentence_mode.py`: experimental sentence-level translation (group, translate, split back).
 - `languages.py`: language codes, script detection, reading-speed limits.
 - `srt_generator.py`: line wrapping (incl. CJK and Thai), segment merging, SRT writing.
 - `video_processor.py`: burning subtitles with a font chosen per language.

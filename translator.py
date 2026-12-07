@@ -21,7 +21,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, TypeVar
 
 import httpx
 from google import genai
@@ -31,12 +31,15 @@ from pydantic import BaseModel, Field, ValidationError
 from config import (
     GEMINI_API_KEY, GEMINI_MODEL,
     TRANSLATION_BATCH_SIZE, TRANSLATION_CONTEXT_WINDOW,
-    TRANSLATION_MAX_ATTEMPTS, SUPPORTED_LANGUAGES,
+    TRANSLATION_MAX_ATTEMPTS, TRANSLATION_MODE, SUPPORTED_LANGUAGES,
 )
 from cache import DiskCache, default_cache, make_key
 from languages import WHISPER_LANGUAGES, char_budget, script_matches
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+R = TypeVar("R")
 
 # Review flags, shown next to the line in the review table.
 UNTRANSLATED_FLAG = "untranslated"
@@ -179,27 +182,35 @@ def _build_translation_prompt(
 
 # --- Validation ------------------------------------------------------------------
 
+def ids_are_trustworthy(expected_ids: set[int], returned_ids: list[int]) -> bool:
+    """
+    False if the response contains an id we did not ask for, or the same id
+    twice. Either means the model renumbered the items (for example counted
+    from 0 instead of our ids), so any partial mapping would put text under
+    the wrong timestamps.
+    """
+    seen: set[int] = set()
+    for item_id in returned_ids:
+        if item_id not in expected_ids or item_id in seen:
+            logger.warning(
+                "Rejected translation batch: unexpected or duplicate id %s (expected %s..%s)",
+                item_id, min(expected_ids), max(expected_ids),
+            )
+            return False
+        seen.add(item_id)
+    return True
+
+
 def validate_batch(expected_ids: set[int], returned: list[TranslatedLine]) -> dict[int, str]:
     """
     Keep only translations we can trust to belong to the right line.
 
-    If the response contains an id we did not ask for, or the same id twice,
-    the model has renumbered the lines (for example counted from 0 instead of
-    our ids). Any partial mapping would then put text under the wrong
-    timestamps, so the whole response is rejected and the lines are re-asked.
+    A renumbered response is rejected as a whole and the lines are re-asked.
     Otherwise every non-empty translation for an expected id is accepted and
     only the missing ones need another request.
     """
-    seen: set[int] = set()
-    for line in returned:
-        if line.id not in expected_ids or line.id in seen:
-            logger.warning(
-                "Rejected translation batch: unexpected or duplicate id %s (expected %s..%s)",
-                line.id, min(expected_ids), max(expected_ids),
-            )
-            return {}
-        seen.add(line.id)
-
+    if not ids_are_trustworthy(expected_ids, [line.id for line in returned]):
+        return {}
     return {line.id: line.text.strip() for line in returned if line.text and line.text.strip()}
 
 
@@ -263,32 +274,36 @@ def _generate(client: Any, contents: str, schema: type[BaseModel], system_instru
     return _parse_response(response, schema)
 
 
-def translate_lines(
-    client: Any,
-    lines: dict[int, LineRequest],
-    build_prompt: Callable[[dict[int, LineRequest]], str],
-    target_lang: str,
-    system_instruction: str | None = None,
+def run_with_retries(
+    items: dict[int, T],
+    request: Callable[[dict[int, T]], Any],
+    accept: Callable[[Any, dict[int, T]], tuple[dict[int, R], dict[int, R]]],
     max_attempts: int = TRANSLATION_MAX_ATTEMPTS,
     sleep: Callable[[float], None] = time.sleep,
-) -> dict[int, LineResult]:
+) -> dict[int, R]:
     """
-    Translate `lines`, re-asking only the lines that fail validation.
+    The retry policy shared by line and sentence translation.
 
-    Returns id -> LineResult for every line that got a translation. Lines
-    missing from the result could not be translated; the caller decides what
-    to show for them. This function never invents placeholder text.
+    `request(pending)` makes one API call for the items still pending.
+    `accept(response, pending)` returns (accepted, fallbacks): accepted items
+    are done; a fallback is the best answer for an item that failed a check,
+    used only if every attempt fails, so the reviewer sees it with a flag.
+
+    Transient errors (429, 5xx, network) back off and retry; any other API
+    error stops at once; a malformed answer is re-asked immediately. Items
+    missing from the result could not be translated. Nothing here ever
+    invents placeholder text.
     """
-    pending = dict(lines)
-    results: dict[int, LineResult] = {}
-    last_rejected: dict[int, str] = {}
+    pending = dict(items)
+    results: dict[int, R] = {}
+    fallbacks: dict[int, R] = {}
 
     for attempt in range(max_attempts):
         if not pending:
             break
 
         try:
-            batch = _generate(client, build_prompt(pending), TranslationBatch, system_instruction)
+            response = request(pending)
         except (ValueError, ValidationError) as exc:  # includes JSONDecodeError
             # The model answered but not in the expected shape: ask again now.
             logger.warning("Unusable translation response (attempt %d): %s", attempt + 1, exc)
@@ -305,28 +320,60 @@ def translate_lines(
             sleep(wait)
             continue
 
-        for line_id, text in validate_batch(set(pending), batch.lines).items():
-            request = pending[line_id]
-            problem = check_line(request.text, text, target_lang)
-            if problem:
-                logger.info("Line %d rejected (%s): %r", line_id, problem, text)
-                last_rejected[line_id] = text
-                continue
-            flags = [TOO_LONG_FLAG] if len(text) > request.max_chars * TOO_LONG_TOLERANCE else []
-            results[line_id] = LineResult(text, flags)
-            del pending[line_id]
+        accepted, rejected = accept(response, pending)
+        fallbacks.update(rejected)
+        for item_id, result in accepted.items():
+            results[item_id] = result
+            pending.pop(item_id, None)
+            fallbacks.pop(item_id, None)
 
-    # A line the model kept answering the same way (e.g. a name, or a phrase
-    # that is the same in both languages) is better shown and flagged for
-    # review than thrown away.
-    for line_id in list(pending):
-        if line_id in last_rejected:
-            results[line_id] = LineResult(last_rejected[line_id], [CHECK_FLAG])
-            del pending[line_id]
+    for item_id in list(pending):
+        if item_id in fallbacks:
+            results[item_id] = fallbacks[item_id]
+            del pending[item_id]
 
     if pending:
-        logger.warning("%d line(s) left untranslated: ids %s", len(pending), sorted(pending))
+        logger.warning("%d item(s) left untranslated: ids %s", len(pending), sorted(pending))
     return results
+
+
+def translate_lines(
+    client: Any,
+    lines: dict[int, LineRequest],
+    build_prompt: Callable[[dict[int, LineRequest]], str],
+    target_lang: str,
+    system_instruction: str | None = None,
+    max_attempts: int = TRANSLATION_MAX_ATTEMPTS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[int, LineResult]:
+    """
+    Translate `lines`, re-asking only the lines that fail validation.
+
+    Returns id -> LineResult for every line that got a translation. Lines
+    missing from the result could not be translated; the caller decides what
+    to show for them.
+    """
+    def request(pending: dict[int, LineRequest]) -> TranslationBatch:
+        return _generate(client, build_prompt(pending), TranslationBatch, system_instruction)
+
+    def accept(batch: TranslationBatch, pending: dict[int, LineRequest]):
+        accepted: dict[int, LineResult] = {}
+        rejected: dict[int, LineResult] = {}
+        for line_id, text in validate_batch(set(pending), batch.lines).items():
+            line = pending[line_id]
+            problem = check_line(line.text, text, target_lang)
+            if problem:
+                logger.info("Line %d rejected (%s): %r", line_id, problem, text)
+                # A line the model keeps answering the same way (a name, or a
+                # phrase that is the same in both languages) is better shown
+                # and flagged for review than thrown away.
+                rejected[line_id] = LineResult(text, [CHECK_FLAG])
+                continue
+            flags = [TOO_LONG_FLAG] if len(text) > line.max_chars * TOO_LONG_TOLERANCE else []
+            accepted[line_id] = LineResult(text, flags)
+        return accepted, rejected
+
+    return run_with_retries(lines, request, accept, max_attempts, sleep)
 
 
 def _sample_transcript(texts: list[str], max_chars: int = BRIEF_MAX_CHARS) -> str:
@@ -385,6 +432,7 @@ def translate_segments(
     user_terms: str = "",
     use_brief: bool = True,
     cache: DiskCache | None = None,
+    mode: str | None = None,
 ) -> list:
     """
     Translate all segments using Gemini API in context-aware batches.
@@ -439,58 +487,65 @@ def translate_segments(
                 cache.set("brief", brief_key, brief.model_dump())
     system_instruction = build_system_instruction(source_lang, target_lang, brief)
 
-    batch_size = TRANSLATION_BATCH_SIZE
-    context_window = TRANSLATION_CONTEXT_WINDOW
-    total_batches = (len(segments) + batch_size - 1) // batch_size
+    mode = mode or TRANSLATION_MODE
+    if mode == "sentences":
+        from sentence_mode import translate_in_sentences
+        translated = translate_in_sentences(
+            segments, client, target_lang, system_instruction, cache, sleep, progress_callback
+        )
+    else:
+        batch_size = TRANSLATION_BATCH_SIZE
+        context_window = TRANSLATION_CONTEXT_WINDOW
+        total_batches = (len(segments) + batch_size - 1) // batch_size
 
-    translated: dict[int, LineResult] = {}  # segment index -> result
+        translated: dict[int, LineResult] = {}  # segment index -> result
 
-    for batch_idx in range(total_batches):
-        start_idx = batch_idx * batch_size
-        end_idx = min(start_idx + batch_size, len(segments))
+        for batch_idx in range(total_batches):
+            start_idx = batch_idx * batch_size
+            end_idx = min(start_idx + batch_size, len(segments))
 
-        if progress_callback:
-            progress_callback(
-                f"Translating batch {batch_idx + 1}/{total_batches} "
-                f"(segments {start_idx + 1}-{end_idx}/{len(segments)})...",
-                0.05 + 0.95 * batch_idx / total_batches
-            )
+            if progress_callback:
+                progress_callback(
+                    f"Translating batch {batch_idx + 1}/{total_batches} "
+                    f"(segments {start_idx + 1}-{end_idx}/{len(segments)})...",
+                    0.05 + 0.95 * batch_idx / total_batches
+                )
 
-        # Ids are global (segment index + 1), not batch positions. A model that
-        # "helpfully" renumbers from 0 or 1 then produces ids we did not send,
-        # which validate_batch detects instead of silently shifting lines.
-        lines = {
-            i + 1: LineRequest(
-                text=segments[i].text,
-                seconds=segments[i].end - segments[i].start,
-                max_chars=char_budget(segments[i].end - segments[i].start, target_lang),
-            )
-            for i in range(start_idx, end_idx)
-        }
+            # Ids are global (segment index + 1), not batch positions. A model that
+            # "helpfully" renumbers from 0 or 1 then produces ids we did not send,
+            # which validate_batch detects instead of silently shifting lines.
+            lines = {
+                i + 1: LineRequest(
+                    text=segments[i].text,
+                    seconds=segments[i].end - segments[i].start,
+                    max_chars=char_budget(segments[i].end - segments[i].start, target_lang),
+                )
+                for i in range(start_idx, end_idx)
+            }
 
-        prev_context = [
-            (segments[i].text, translated[i].text)
-            for i in range(max(0, start_idx - context_window), start_idx)
-            if i in translated
-        ]
-        next_context = [segments[i].text for i in range(end_idx, min(end_idx + context_window, len(segments)))]
+            prev_context = [
+                (segments[i].text, translated[i].text)
+                for i in range(max(0, start_idx - context_window), start_idx)
+                if i in translated
+            ]
+            next_context = [segments[i].text for i in range(end_idx, min(end_idx + context_window, len(segments)))]
 
-        def build_prompt(pending: dict[int, LineRequest]) -> str:
-            return _build_translation_prompt(pending, prev_context, next_context)
+            def build_prompt(pending: dict[int, LineRequest]) -> str:
+                return _build_translation_prompt(pending, prev_context, next_context)
 
-        batch_key = make_key("batch-v1", GEMINI_MODEL, target_lang, system_instruction, build_prompt(lines))
-        cached = cache.get("translation", batch_key)
-        if cached is not None:
-            results = {int(k): LineResult(v["text"], v["flags"]) for k, v in cached.items()}
-        else:
-            results = translate_lines(
-                client, lines, build_prompt, target_lang,
-                system_instruction=system_instruction, sleep=sleep,
-            )
-            if len(results) == len(lines):  # only complete batches are worth replaying
-                cache.set("translation", batch_key, {k: {"text": v.text, "flags": v.flags} for k, v in results.items()})
-        for line_id, result in results.items():
-            translated[line_id - 1] = result
+            batch_key = make_key("batch-v1", GEMINI_MODEL, target_lang, system_instruction, build_prompt(lines))
+            cached = cache.get("translation", batch_key)
+            if cached is not None:
+                results = {int(k): LineResult(v["text"], v["flags"]) for k, v in cached.items()}
+            else:
+                results = translate_lines(
+                    client, lines, build_prompt, target_lang,
+                    system_instruction=system_instruction, sleep=sleep,
+                )
+                if len(results) == len(lines):  # only complete batches are worth replaying
+                    cache.set("translation", batch_key, {k: {"text": v.text, "flags": v.flags} for k, v in results.items()})
+            for line_id, result in results.items():
+                translated[line_id - 1] = result
 
     if not translated:
         raise TranslationError(
@@ -498,6 +553,7 @@ def translate_segments(
         )
 
     # Apply translations; flag (never placeholder) the lines that failed.
+    # `failed` is counted before empty sentence parts are folded away.
     failed = 0
     for i, seg in enumerate(segments):
         result = translated.get(i)
@@ -509,6 +565,10 @@ def translate_segments(
         for flag in new_flags:
             if flag not in seg.flags:
                 seg.flags.append(flag)
+
+    if mode == "sentences":
+        from sentence_mode import absorb_empty_cues
+        segments = absorb_empty_cues(segments)
 
     if progress_callback:
         message = f"Translation complete: {len(translated)}/{len(segments)} segments translated."

@@ -54,6 +54,7 @@ def run_transcription_pipeline(
     source_lang: str = None,
     progress_callback=None,
     vocabulary: str = "",
+    translation_mode: str | None = None,
 ) -> TranscriptionResult:
     """
     Run the transcription and translation pipeline (Phase 1).
@@ -65,6 +66,7 @@ def run_transcription_pipeline(
         source_lang: Source language code. If None, auto-detected.
         progress_callback: Optional callback(message, progress_fraction).
         vocabulary: Names and terms the user expects in the video.
+        translation_mode: "lines" or "sentences"; None uses TRANSLATION_MODE.
         
     Returns:
         TranscriptionResult with the SRT, both texts per line and review flags.
@@ -114,6 +116,7 @@ def run_transcription_pipeline(
             target_lang=target_lang,
             progress_callback=lambda msg, p: _progress(progress_callback, f"{msg}", 0.50 + p * 0.35),
             user_terms=vocabulary,
+            mode=translation_mode,
         )
     else:
         _progress(progress_callback, "Step 3/4: No translation needed (same language).", 0.85)
